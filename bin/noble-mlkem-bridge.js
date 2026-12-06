@@ -1,19 +1,24 @@
 #!/usr/bin/env node
 
 /**
- * Noble ML-KEM helper for PHP
+ * Noble ML-KEM / ML-DSA helper for PHP
  *
  * One long-lived Node.js process per PHP process (src/Libraries/NobleMLKEMBridge.php starts it
  * with `serve`) running the JavaScript @noble/post-quantum library, so its keys match the
- * JavaScript SDK's. Used when the bundled libkcore cannot be loaded through ext-ffi.
+ * JavaScript SDK's. Used when the bundled libkcore cannot be loaded through ext-ffi (or, for
+ * ML-DSA, when the loaded libkcore predates 0.3.0).
  *
  * Protocol: one JSON request per stdin line,
- *   {"id": <int>, "cmd": "keygen"|"encaps"|"decaps", "args": [...]}
+ *   {"id": <int>, "cmd": "keygen"|"encaps"|"decaps"|"mldsa-pubkey"|"mldsa-sign"|"mldsa-verify", "args": [...]}
  * answered by exactly one stdout line,
  *   {"id": <int>, "result": {...}}  or  {"id": <int|null>, "error": "<message>"}
  *   keygen [seedHex, paramSet?]          -> {publicKey, secretKey} (base64)
  *   encaps [publicKeyBase64]             -> {ciphertext, sharedSecret} (base64)
  *   decaps [ciphertextBase64, secretKeyBase64] -> {sharedSecret} (base64)
+ *   mldsa-pubkey [seedHex]                -> {publicKey} (base64, ML-DSA-87)
+ *   mldsa-sign [seedHex, messageBase64, rndHex?, contextBase64?] -> {signature} (base64; hedged
+ *     when rndHex is absent or empty; empty context when contextBase64 is absent or empty)
+ *   mldsa-verify [publicKeyBase64, messageBase64, signatureBase64, contextBase64?] -> {valid}
  * It exits 0 when stdin closes.
  *
  * Usage: node noble-mlkem-bridge.js serve
@@ -23,6 +28,7 @@
 
 import { createInterface } from 'node:readline';
 import { ml_kem768, ml_kem1024 } from '@noble/post-quantum/ml-kem.js';
+import { ml_dsa87 } from '@noble/post-quantum/ml-dsa.js';
 
 /**
  * Convert hex string to Uint8Array
@@ -113,6 +119,55 @@ function decaps(ciphertextBase64, secretKeyBase64) {
   };
 }
 
+/**
+ * ML-DSA-87 key pair from a 32-byte seed (64 hex characters)
+ */
+function mldsaKeys(seedHex) {
+  if (seedHex.length !== 64) {
+    throw new Error('ML-DSA seed must be exactly 64 hex characters (32 bytes)');
+  }
+  return ml_dsa87.keygen(hexToBytes(seedHex));
+}
+
+function mldsaContext(contextBase64) {
+  const context = contextBase64 ? base64ToBytes(contextBase64) : new Uint8Array(0);
+  return context.length > 255 ? null : context;
+}
+
+function mldsaSign(seedHex, messageBase64, rndHex, contextBase64) {
+  const context = mldsaContext(contextBase64);
+  if (context === null) {
+    throw new Error('ML-DSA context must be at most 255 bytes');
+  }
+  const { secretKey } = mldsaKeys(seedHex);
+  try {
+    const opts = { context };
+    if (rndHex) {
+      if (rndHex.length !== 64) {
+        throw new Error('ML-DSA rnd must be exactly 64 hex characters (32 bytes)');
+      }
+      opts.extraEntropy = hexToBytes(rndHex);
+    }
+    return { signature: bytesToBase64(ml_dsa87.sign(base64ToBytes(messageBase64), secretKey, opts)) };
+  } finally {
+    secretKey.fill(0);
+  }
+}
+
+function mldsaVerify(publicKeyBase64, messageBase64, signatureBase64, contextBase64) {
+  const publicKey = base64ToBytes(publicKeyBase64);
+  const signature = base64ToBytes(signatureBase64);
+  const context = mldsaContext(contextBase64);
+  if (publicKey.length !== 2592 || signature.length !== 4627 || context === null) {
+    return { valid: false };
+  }
+  try {
+    return { valid: ml_dsa87.verify(signature, base64ToBytes(messageBase64), publicKey, { context }) };
+  } catch {
+    return { valid: false };
+  }
+}
+
 const COMMANDS = {
   keygen: (args) => {
     if (args.length < 1 || args.length > 2) {
@@ -131,6 +186,24 @@ const COMMANDS = {
       throw new Error('decaps requires ciphertextBase64 and secretKeyBase64 arguments');
     }
     return decaps(args[0], args[1]);
+  },
+  'mldsa-pubkey': (args) => {
+    if (args.length !== 1) {
+      throw new Error('mldsa-pubkey requires seedHex argument');
+    }
+    return { publicKey: bytesToBase64(mldsaKeys(args[0]).publicKey) };
+  },
+  'mldsa-sign': (args) => {
+    if (args.length < 2 || args.length > 4) {
+      throw new Error('mldsa-sign requires seedHex, messageBase64 and optional rndHex and contextBase64 arguments');
+    }
+    return mldsaSign(args[0], args[1], args[2], args[3]);
+  },
+  'mldsa-verify': (args) => {
+    if (args.length < 3 || args.length > 4) {
+      throw new Error('mldsa-verify requires publicKeyBase64, messageBase64, signatureBase64 and optional contextBase64 arguments');
+    }
+    return mldsaVerify(args[0], args[1], args[2], args[3]);
   }
 };
 

@@ -40,6 +40,16 @@ int kcore_mlkem768_encaps(const uint8_t pk[1184], const uint8_t coins[32], uint8
 int kcore_mlkem768_decaps(const uint8_t ct[1088], const uint8_t sk[2400], uint8_t ss[32]);
 C;
 
+  /**
+   * ML-DSA-87 symbols (libkcore 0.3.0+). Kept apart from CDEF because FFI resolves every declared
+   * symbol at load: libraries without them (0.2.x) load with CDEF alone and ML-DSA falls back.
+   */
+  private const CDEF_MLDSA = <<<'C'
+int kcore_mldsa87_keypair(const uint8_t seed[32], uint8_t pk[2592], uint8_t sk[4896]);
+int kcore_mldsa87_sign(const uint8_t sk[4896], const uint8_t *msg, size_t msglen, const uint8_t *ctx, size_t ctxlen, const uint8_t rnd[32], uint8_t sig[4627]);
+int kcore_mldsa87_verify(const uint8_t pk[2592], const uint8_t *msg, size_t msglen, const uint8_t *ctx, size_t ctxlen, const uint8_t sig[4627]);
+C;
+
   private const NAMES = [ 'linux' => 'libkcore.so', 'darwin' => 'libkcore.dylib', 'windows' => 'kcore.dll' ];
 
   /** (public key, secret key, ciphertext) sizes per ML-KEM parameter set. */
@@ -48,12 +58,19 @@ C;
   private const COINS_BYTES = 32;
   private const SS_BYTES = 32;
   private const SHAKE_MAX = 1048576;
+  private const MLDSA_SEED_BYTES = 32;
+  private const MLDSA_PK_BYTES = 2592;
+  private const MLDSA_SK_BYTES = 4896;
+  private const MLDSA_SIG_BYTES = 4627;
+  private const MLDSA_RND_BYTES = 32;
+  private const MLDSA_CONTEXT_MAX_BYTES = 255;
 
   /** Load result: null (not attempted), 'off', 'ok' or 'failed'. */
   private static ?string $state = null;
   private static ?FFI $ffi = null;
   private static ?string $path = null;
   private static ?string $reason = null;
+  private static bool $hasMlDsa = false;
   private static string $mode = 'auto';
 
   /**
@@ -101,6 +118,7 @@ C;
    */
   public static function reset (): void {
     self::$state = self::$ffi = self::$path = self::$reason = null;
+    self::$hasMlDsa = false;
     self::$mode = 'auto';
   }
 
@@ -261,6 +279,108 @@ C;
     }
   }
 
+  /**
+   * True when the loaded library exports ML-DSA-87 (libkcore 0.3.0+).
+   *
+   * @throws KcoreUnavailableException
+   */
+  public static function hasMlDsa (): bool {
+    return self::available() && self::$hasMlDsa;
+  }
+
+  /**
+   * ML-DSA-87 key pair from a 32-byte seed.
+   *
+   * @return array{publicKey: string, secretKey: string}|null raw bytes
+   */
+  public static function mldsa87Keypair ( string $seed ): ?array {
+    if ( strlen( $seed ) !== self::MLDSA_SEED_BYTES || !self::hasMlDsa() ) {
+      return null;
+    }
+    $ffi = self::$ffi;
+    $seedBuf = $ffi->new( 'uint8_t[' . self::MLDSA_SEED_BYTES . ']' );
+    $pk = $ffi->new( 'uint8_t[' . self::MLDSA_PK_BYTES . ']' );
+    $sk = $ffi->new( 'uint8_t[' . self::MLDSA_SK_BYTES . ']' );
+    try {
+      FFI::memcpy( $seedBuf, $seed, self::MLDSA_SEED_BYTES );
+      if ( $ffi->kcore_mldsa87_keypair( $seedBuf, $pk, $sk ) !== 0 ) {
+        return null;
+      }
+      return [ 'publicKey' => FFI::string( $pk, self::MLDSA_PK_BYTES ), 'secretKey' => FFI::string( $sk, self::MLDSA_SK_BYTES ) ];
+    }
+    finally {
+      FFI::memset( $seedBuf, 0, self::MLDSA_SEED_BYTES );
+      FFI::memset( $sk, 0, self::MLDSA_SK_BYTES );
+    }
+  }
+
+  /**
+   * ML-DSA-87 signature (pure, FIPS 204 context of at most 255 bytes) under a 4896-byte expanded
+   * secret key. $rnd is the 32-byte signing randomness: null draws fresh random bytes (hedged);
+   * 32 zero bytes give the FIPS 204 deterministic variant.
+   */
+  public static function mldsa87Sign ( string $secretKey, string $message, ?string $rnd = null, string $context = '' ): ?string {
+    if ( strlen( $secretKey ) !== self::MLDSA_SK_BYTES || ( $rnd !== null && strlen( $rnd ) !== self::MLDSA_RND_BYTES ) || strlen( $context ) > self::MLDSA_CONTEXT_MAX_BYTES || !self::hasMlDsa() ) {
+      return null;
+    }
+    $ffi = self::$ffi;
+    $sk = $ffi->new( 'uint8_t[' . self::MLDSA_SK_BYTES . ']' );
+    $msgLen = strlen( $message );
+    $msg = $ffi->new( 'uint8_t[' . max( $msgLen, 1 ) . ']' );
+    $ctxLen = strlen( $context );
+    $ctx = $ffi->new( 'uint8_t[' . max( $ctxLen, 1 ) . ']' );
+    $rndBuf = $ffi->new( 'uint8_t[' . self::MLDSA_RND_BYTES . ']' );
+    $sig = $ffi->new( 'uint8_t[' . self::MLDSA_SIG_BYTES . ']' );
+    try {
+      FFI::memcpy( $sk, $secretKey, self::MLDSA_SK_BYTES );
+      if ( $msgLen > 0 ) {
+        FFI::memcpy( $msg, $message, $msgLen );
+      }
+      if ( $ctxLen > 0 ) {
+        FFI::memcpy( $ctx, $context, $ctxLen );
+      }
+      FFI::memcpy( $rndBuf, $rnd ?? random_bytes( self::MLDSA_RND_BYTES ), self::MLDSA_RND_BYTES );
+      if ( $ffi->kcore_mldsa87_sign( $sk, $msg, $msgLen, $ctx, $ctxLen, $rndBuf, $sig ) !== 0 ) {
+        return null;
+      }
+      return FFI::string( $sig, self::MLDSA_SIG_BYTES );
+    }
+    finally {
+      FFI::memset( $sk, 0, self::MLDSA_SK_BYTES );
+      FFI::memset( $rndBuf, 0, self::MLDSA_RND_BYTES );
+    }
+  }
+
+  /**
+   * Verifies an ML-DSA-87 signature (pure) under the given FIPS 204 context. Wrong-length keys or
+   * signatures and contexts over 255 bytes give false; null only when the library (or its ML-DSA
+   * symbols) is not in use.
+   */
+  public static function mldsa87Verify ( string $publicKey, string $message, string $signature, string $context = '' ): ?bool {
+    if ( !self::hasMlDsa() ) {
+      return null;
+    }
+    if ( strlen( $publicKey ) !== self::MLDSA_PK_BYTES || strlen( $signature ) !== self::MLDSA_SIG_BYTES || strlen( $context ) > self::MLDSA_CONTEXT_MAX_BYTES ) {
+      return false;
+    }
+    $ffi = self::$ffi;
+    $pk = $ffi->new( 'uint8_t[' . self::MLDSA_PK_BYTES . ']' );
+    FFI::memcpy( $pk, $publicKey, self::MLDSA_PK_BYTES );
+    $msgLen = strlen( $message );
+    $msg = $ffi->new( 'uint8_t[' . max( $msgLen, 1 ) . ']' );
+    if ( $msgLen > 0 ) {
+      FFI::memcpy( $msg, $message, $msgLen );
+    }
+    $sig = $ffi->new( 'uint8_t[' . self::MLDSA_SIG_BYTES . ']' );
+    FFI::memcpy( $sig, $signature, self::MLDSA_SIG_BYTES );
+    $ctxLen = strlen( $context );
+    $ctx = $ffi->new( 'uint8_t[' . max( $ctxLen, 1 ) . ']' );
+    if ( $ctxLen > 0 ) {
+      FFI::memcpy( $ctx, $context, $ctxLen );
+    }
+    return $ffi->kcore_mldsa87_verify( $pk, $msg, $msgLen, $ctx, $ctxLen, $sig ) === 0;
+  }
+
   private static function address ( string $function, string $key ): ?string {
     if ( !self::isAscii( $key ) || !self::available() ) {
       return null;
@@ -329,10 +449,19 @@ C;
       return 'library file not found';
     }
     try {
-      $ffi = FFI::cdef( self::CDEF, self::$path );
+      try {
+        $ffi = FFI::cdef( self::CDEF . self::CDEF_MLDSA, self::$path );
+        self::$hasMlDsa = true;
+      }
+      catch ( Throwable ) {
+        // A library without the ML-DSA symbols (0.2.x): load the rest, ML-DSA falls back.
+        $ffi = FFI::cdef( self::CDEF, self::$path );
+        self::$hasMlDsa = false;
+      }
       $abi = $ffi->kcore_abi_version();
     }
     catch ( Throwable $e ) {
+      self::$hasMlDsa = false;
       return 'FFI::cdef failed: ' . $e->getMessage();
     }
     if ( $abi !== self::ABI_VERSION ) {

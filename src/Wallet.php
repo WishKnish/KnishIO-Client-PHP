@@ -57,6 +57,7 @@ use WishKnish\KnishIO\Client\Exception\CryptoException;
 use WishKnish\KnishIO\Client\Exception\KcoreUnavailableException;
 use WishKnish\KnishIO\Client\Libraries\Crypto;
 use WishKnish\KnishIO\Client\Libraries\Kcore;
+use WishKnish\KnishIO\Client\Libraries\MlDsa87;
 use WishKnish\KnishIO\Client\Libraries\PostQuantumCrypto;
 use WishKnish\KnishIO\Client\Libraries\Soda;
 use WishKnish\KnishIO\Client\Libraries\Strings;
@@ -278,6 +279,62 @@ class Wallet {
       'privkey' => $keyPair[ 'privateKey' ],
       'params' => PostQuantumCrypto::MLKEM_PARAMS[ $parameterSet ],
     ];
+  }
+
+  /**
+   * Domain tag for the ML-DSA-87 seed: SHAKE256 output is prefix-extendable, so an untagged
+   * generateSecret(key, 64) would equal the first 32 bytes of the ML-KEM seed.
+   */
+  private const ML_DSA_SEED_DOMAIN_TAG = 'KnishIO-ML-DSA-87|';
+
+  /**
+   * The 32-byte ML-DSA-87 seed derived from this wallet's key, or null without a key. Derived on
+   * every call and never stored.
+   */
+  private function deriveMlDsaSeed (): ?string {
+    if ( $this->key === null ) {
+      return null;
+    }
+    $seedHex = Crypto::generateSecret( self::ML_DSA_SEED_DOMAIN_TAG . $this->key, 64 );
+    $seed = hex2bin( $seedHex );
+    sodium_memzero( $seedHex );
+    return $seed === false ? null : $seed;
+  }
+
+  /**
+   * This wallet's ML-DSA-87 public key (base64), or null when the wallet has no key.
+   *
+   * @throws CryptoException
+   */
+  public function getMlDsaPublicKey (): ?string {
+    $seed = $this->deriveMlDsaSeed();
+    if ( $seed === null ) {
+      return null;
+    }
+    try {
+      return base64_encode( MlDsa87::publicKeyFromSeed( $seed ) );
+    }
+    finally {
+      sodium_memzero( $seed );
+    }
+  }
+
+  /**
+   * Signs $message (raw bytes) with this wallet's ML-DSA-87 key; returns the raw 4627-byte signature.
+   *
+   * @throws CryptoException when the wallet has no key or signing fails
+   */
+  public function signMlDsa ( string $message ): string {
+    $seed = $this->deriveMlDsaSeed();
+    if ( $seed === null ) {
+      throw new CryptoException( 'To sign with ML-DSA, the wallet must be initialized with a secret argument.' );
+    }
+    try {
+      return MlDsa87::sign( $seed, $message );
+    }
+    finally {
+      sodium_memzero( $seed );
+    }
   }
 
   /**

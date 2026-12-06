@@ -387,6 +387,61 @@ class NobleMLKEMBridge
     }
 
     /**
+     * ML-DSA-87 public key from a 32-byte seed
+     *
+     * @param string $seedHex 64 hex characters (32 bytes)
+     * @return string Base64-encoded public key (2592 bytes)
+     * @throws Exception
+     */
+    public static function mldsaPublicKey(string $seedHex): string
+    {
+        $result = self::executeCommand(['mldsa-pubkey', $seedHex]);
+
+        if (!isset($result['publicKey']) || !is_string($result['publicKey'])) {
+            throw new Exception('Invalid response from Noble ML-DSA bridge: missing public key');
+        }
+
+        return $result['publicKey'];
+    }
+
+    /**
+     * ML-DSA-87 signature (pure) under the key derived from a 32-byte seed
+     *
+     * @param string $seedHex 64 hex characters (32 bytes)
+     * @param string $messageBase64 Base64-encoded message
+     * @param string|null $rndHex 64 hex characters of signing randomness; null signs hedged
+     * @param string $contextBase64 Base64-encoded FIPS 204 context (at most 255 bytes); '' for none
+     * @return string Base64-encoded signature (4627 bytes)
+     * @throws Exception
+     */
+    public static function mldsaSign(string $seedHex, string $messageBase64, ?string $rndHex = null, string $contextBase64 = ''): string
+    {
+        $result = self::executeCommand(['mldsa-sign', $seedHex, $messageBase64, $rndHex ?? '', $contextBase64]);
+
+        if (!isset($result['signature']) || !is_string($result['signature'])) {
+            throw new Exception('Invalid response from Noble ML-DSA bridge: missing signature');
+        }
+
+        return $result['signature'];
+    }
+
+    /**
+     * Verify an ML-DSA-87 signature (pure) under the given FIPS 204 context ('' for none)
+     *
+     * @throws Exception
+     */
+    public static function mldsaVerify(string $publicKeyBase64, string $messageBase64, string $signatureBase64, string $contextBase64 = ''): bool
+    {
+        $result = self::executeCommand(['mldsa-verify', $publicKeyBase64, $messageBase64, $signatureBase64, $contextBase64]);
+
+        if (!isset($result['valid']) || !is_bool($result['valid'])) {
+            throw new Exception('Invalid response from Noble ML-DSA bridge: missing verdict');
+        }
+
+        return $result['valid'];
+    }
+
+    /**
      * Check if Noble ML-KEM bridge is available
      *
      * @return bool

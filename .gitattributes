@@ -12,6 +12,7 @@
 /.gitattributes        export-ignore
 /.github               export-ignore
 /scripts               export-ignore
+/bin/mldsa-cli.php     export-ignore
 .phpunit.result.cache  export-ignore
 
 # The bundled libkcore builds: never diffed or normalized (scripts/fetch-kcore.sh writes and checks them).
