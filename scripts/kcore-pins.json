@@ -1,34 +1,34 @@
 {
-  "version": "0.2.1",
+  "version": "0.5.0",
   "url": "https://github.com/WishKnish/KnishIO-Crypto-Core/releases/download/{version}/knishio-crypto-core-{version}-{target}.tar.gz",
   "targets": {
     "linux-x64-gnu": {
-      "sha256": "0cab0482b62db7d1d755472daefbed7399d305d3f04056ac1abb62964d4c435e",
-      "member": "lib/libkcore.so.0.2.1",
+      "sha256": "9559a477a2a92bf5457c287243086c25b91d135ce0dc631b93a3bf5aafc7a153",
+      "member": "lib/libkcore.so.0.5.0",
       "name": "libkcore.so"
     },
     "linux-arm64-gnu": {
-      "sha256": "dbf2d0d0b6bc5f8d8ac171587fc5e5080b8d6b7e6e6d240092af98778566a08b",
-      "member": "lib/libkcore.so.0.2.1",
+      "sha256": "0627b495031b802ea1e809b2b476efbf620c9326f749caedad20cd9560c2025b",
+      "member": "lib/libkcore.so.0.5.0",
       "name": "libkcore.so"
     },
     "linux-x64-musl": {
-      "sha256": "ea0b795ed66922b83e678e034f83781d50e72453c324e8d7e46d8bcffbf6a7ab",
-      "member": "lib/libkcore.so.0.2.1",
+      "sha256": "5b9fe80c409d4a2c6cc3b09ade2bbf20e23086366fce84837e96ea7f5287eb50",
+      "member": "lib/libkcore.so.0.5.0",
       "name": "libkcore.so"
     },
     "linux-arm64-musl": {
-      "sha256": "bc7d660cef266c50fb2cf73c5a1ed172f1a52b66a708b9e0edc75b97c0d6145d",
-      "member": "lib/libkcore.so.0.2.1",
+      "sha256": "7b74e6092080002dfde5b830fa9c5aa3f60dba33a94c72342555b025f654d962",
+      "member": "lib/libkcore.so.0.5.0",
       "name": "libkcore.so"
     },
     "darwin-universal": {
-      "sha256": "bfd7e0972c2b2b4367abfff6518d2bf09c1f8ed8d5b4a8eb83e1e15094f19170",
-      "member": "lib/libkcore.0.2.1.dylib",
+      "sha256": "d16927ad2354f720c57ab49ecd226f9b2380dbabc3ad5089f0441d9d15fc521f",
+      "member": "lib/libkcore.0.5.0.dylib",
       "name": "libkcore.dylib"
     },
     "windows-x64": {
-      "sha256": "5efe7a334e700959a7725e4abd8447ecfd5f6c6ce0a9896d5b07f0289c2ee7e0",
+      "sha256": "f9b2309b5eb4d94403a72f731c5fb54fa46eacf8d92439bbd03f85cdd789e40a",
       "member": "bin/kcore.dll",
       "name": "kcore.dll"
     }
@@ -37,6 +37,14 @@
     "LICENSE-mlkem-native": {
       "url": "https://raw.githubusercontent.com/pq-code-package/mlkem-native/0ba906cb14b1c241476134d7403a811b382ca498/LICENSE",
       "sha256": "6393331d41b9fed47a9e18d21b9b844ae8e76bcad8b6da45604c132ae13f3029"
+    },
+    "LICENSE-mldsa-native": {
+      "url": "https://raw.githubusercontent.com/pq-code-package/mldsa-native/c9999d77599a9f0f0281ad745ad59a83f177b22c/LICENSE",
+      "sha256": "22f7173776d0a36d3f13ec1f45d51e0502e67d17e384bddf39690d833974ff93"
+    },
+    "LICENSE-openssl.txt": {
+      "url": "https://raw.githubusercontent.com/openssl/openssl/openssl-3.5.9/LICENSE.txt",
+      "sha256": "7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a"
     }
   }
 }

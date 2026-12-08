@@ -14,6 +14,8 @@ not substantiate a detail, the entry says so instead of guessing.
 
 ## [Unreleased]
 
+## [1.9.0] — 2026-12-08
+
 ### Added
 
 - ML-DSA-87 (FIPS 204) signatures and wallet keys, as a library-level primitive (not a ledger
@@ -25,11 +27,18 @@ not substantiate a detail, the entry says so instead of guessing.
   `Wallet::getMlDsaPublicKey()` and `Wallet::signMlDsa()` (experimental, hedged, empty context).
   The wallet seed is `generateSecret("KnishIO-ML-DSA-87|" . key, 64)`
   (`docs/ML_DSA_SPECIFICATION.md`). Runs on libkcore 0.3.0+ through FFI when the loaded library
-  exports ML-DSA, otherwise on the Node helper (new `mldsa-pubkey`, `mldsa-sign`, `mldsa-verify`
-  commands with optional randomness and context, `@noble/post-quantum`); the bundled libkcore
-  0.2.1 still loads for SHAKE256, WOTS+ and ML-KEM. New `bin/mldsa-cli.php` for the cross-SDK
-  ML-DSA matrix. Checked against the shared `tests/fixtures/mldsa-vectors.json` 1.1.0,
-  including the context cases and the NIST ACVP key-generation and verification samples.
+  exports ML-DSA (the bundled 0.5.0 does), otherwise on the Node helper (new `mldsa-pubkey`,
+  `mldsa-sign`, `mldsa-verify` commands with optional randomness and context,
+  `@noble/post-quantum`). New `bin/mldsa-cli.php` for the cross-SDK ML-DSA matrix. Checked
+  against the shared `tests/fixtures/mldsa-vectors.json` 1.1.0, including the context cases and
+  the NIST ACVP key-generation and verification samples.
+
+### Changed
+
+- Bundled Knish.IO Crypto Core 0.5.0 (was 0.2.1); ML-DSA-87 runs in the bundled library. Its
+  native libraries link OpenSSL 3.5.9 libcrypto statically (only `kcore_*` symbols are exported),
+  so `kcore/` grows from about 1.1 MB to 18 MB, and it now also carries `LICENSE-mldsa-native` and
+  `LICENSE-openssl.txt` (`scripts/kcore-pins.json`, `THIRD-PARTY-LICENSES.md`).
 
 ## [1.8.2] — 2026-11-17
 
@@ -705,7 +714,8 @@ parity with the JavaScript reference and the rest of the 0.8.0 SDK line
 
 See the git tag history (`0.6.4`, `0.4.0`, `0.2.0`, `0.1.x`) on GitHub/Packagist.
 
-[Unreleased]: https://github.com/WishKnish/KnishIO-Client-PHP/compare/1.8.2...HEAD
+[Unreleased]: https://github.com/WishKnish/KnishIO-Client-PHP/compare/1.9.0...HEAD
+[1.9.0]: https://github.com/WishKnish/KnishIO-Client-PHP/releases/tag/1.9.0
 [1.8.2]: https://github.com/WishKnish/KnishIO-Client-PHP/releases/tag/1.8.2
 [1.8.1]: https://github.com/WishKnish/KnishIO-Client-PHP/releases/tag/1.8.1
 [1.8.0]: https://github.com/WishKnish/KnishIO-Client-PHP/releases/tag/1.8.0

@@ -21,7 +21,34 @@
       "externalReferences": [{"type": "vcs", "url": "https://github.com/pq-code-package/mlkem-native"}],
       "properties": [
         {"name": "knishio:commit", "value": "0ba906cb14b1c241476134d7403a811b382ca498"},
-        {"name": "knishio:via", "value": "KnishIO-Crypto-Core 0.2.1"}
+        {"name": "knishio:via", "value": "KnishIO-Crypto-Core 0.5.0"}
+      ]
+    },
+    {
+      "type": "library",
+      "group": "pq-code-package",
+      "name": "mldsa-native",
+      "version": "2.1.0",
+      "licenses": [{"expression": "Apache-2.0 OR ISC OR MIT"}],
+      "purl": "pkg:github/pq-code-package/mldsa-native@v2.1.0",
+      "externalReferences": [{"type": "vcs", "url": "https://github.com/pq-code-package/mldsa-native"}],
+      "properties": [
+        {"name": "knishio:commit", "value": "c9999d77599a9f0f0281ad745ad59a83f177b22c"},
+        {"name": "knishio:via", "value": "KnishIO-Crypto-Core 0.5.0"}
+      ]
+    },
+    {
+      "type": "library",
+      "group": "openssl",
+      "name": "openssl",
+      "version": "3.5.9",
+      "licenses": [{"license": {"id": "Apache-2.0"}}],
+      "purl": "pkg:generic/openssl@3.5.9?download_url=https://www.openssl.org/source/openssl-3.5.9.tar.gz",
+      "hashes": [{"alg": "SHA-256", "content": "603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a"}],
+      "externalReferences": [{"type": "distribution", "url": "https://www.openssl.org/source/openssl-3.5.9.tar.gz"}],
+      "properties": [
+        {"name": "knishio:linked", "value": "static libcrypto, trimmed, inside each bundled libkcore (only kcore_* symbols exported)"},
+        {"name": "knishio:via", "value": "KnishIO-Crypto-Core 0.5.0"}
       ]
     },
     {
