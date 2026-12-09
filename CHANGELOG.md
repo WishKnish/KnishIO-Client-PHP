@@ -14,6 +14,14 @@ not substantiate a detail, the entry says so instead of guessing.
 
 ## [Unreleased]
 
+### Added
+
+- Validator key pin: the last `KnishIOClient` constructor parameter `$validatorKeyFingerprint`
+  and `setValidatorKeyFingerprint()` (64 hex characters, the lowercase hex SHA-256 of the
+  validator's raw ML-KEM public key, as the validator computes its `kem_fingerprint`). With a pin
+  set, `setAuthToken` throws `CryptoException` for a key that is empty, not strict base64 or of
+  another fingerprint, before the token or key is stored. Without it, any key is accepted as before.
+
 ## [1.9.0] — 2026-12-08
 
 ### Added

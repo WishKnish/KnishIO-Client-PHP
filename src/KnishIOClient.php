@@ -154,6 +154,11 @@ class KnishIOClient {
    */
   public int $otsVersion = 2;
 
+  /**
+   * @var string|null Lowercase hex SHA-256 of the validator's ML-KEM public key, or null for no pin
+   */
+  private ?string $validatorKeyFingerprint = null;
+
 
   /**
    * @var int
@@ -187,9 +192,11 @@ class KnishIOClient {
    * @param int $otsVersion
    * @param bool $insecureTls Skip TLS certificate verification for the default HTTP client (for a
    *   node with a self-signed certificate). Ignored when `$client` is given.
+   * @param string|null $validatorKeyFingerprint Pinned SHA-256 (64 hex characters) of the
+   *   validator's ML-KEM public key; a sign-in whose key does not match is refused.
    */
-  public function __construct ( string|array $uri, ?HttpClientInterface $client = null, int $serverSdkVersion = 3, int $mlKemParameterSet = 1024, ?SecretStorageProvider $secretStorage = null, int $otsVersion = 2, bool $insecureTls = false ) {
-    $this->initialize( $uri, $client, $serverSdkVersion, $mlKemParameterSet, $secretStorage, $otsVersion, $insecureTls );
+  public function __construct ( string|array $uri, ?HttpClientInterface $client = null, int $serverSdkVersion = 3, int $mlKemParameterSet = 1024, ?SecretStorageProvider $secretStorage = null, int $otsVersion = 2, bool $insecureTls = false, ?string $validatorKeyFingerprint = null ) {
+    $this->initialize( $uri, $client, $serverSdkVersion, $mlKemParameterSet, $secretStorage, $otsVersion, $insecureTls, $validatorKeyFingerprint );
   }
 
   /**
@@ -201,10 +208,12 @@ class KnishIOClient {
    * @param int $otsVersion
    * @param bool $insecureTls Skip TLS certificate verification for the default HTTP client. Ignored
    *   when `$client` is given.
+   * @param string|null $validatorKeyFingerprint Pinned SHA-256 (64 hex characters) of the
+   *   validator's ML-KEM public key, or null for no pin.
    *
    * @return void
    */
-  public function initialize ( string|array $uri, ?HttpClientInterface $client = null, int $serverSdkVersion = 3, int $mlKemParameterSet = 1024, ?SecretStorageProvider $secretStorage = null, int $otsVersion = 2, bool $insecureTls = false ): void {
+  public function initialize ( string|array $uri, ?HttpClientInterface $client = null, int $serverSdkVersion = 3, int $mlKemParameterSet = 1024, ?SecretStorageProvider $secretStorage = null, int $otsVersion = 2, bool $insecureTls = false, ?string $validatorKeyFingerprint = null ): void {
     $this->reset();
 
     // Init uris
@@ -214,6 +223,7 @@ class KnishIOClient {
     $this->serverSdkVersion = $serverSdkVersion;
     $this->setMlKemParameterSet( $mlKemParameterSet );
     $this->setOtsVersion( $otsVersion );
+    $this->setValidatorKeyFingerprint( $validatorKeyFingerprint );
     $this->secretStorage = $secretStorage;
   }
 
@@ -243,6 +253,50 @@ class KnishIOClient {
     }
     $this->mlKemParameterSet = $parameterSet;
     return $this;
+  }
+
+  /**
+   * @return string|null Lowercase hex SHA-256 of the pinned validator ML-KEM key, or null
+   */
+  public function getValidatorKeyFingerprint (): ?string {
+    return $this->validatorKeyFingerprint;
+  }
+
+  /**
+   * Pins the validator's ML-KEM public key by its SHA-256 fingerprint (64 hex characters, either
+   * case); null removes the pin.
+   *
+   * @param string|null $fingerprint
+   *
+   * @return self
+   * @throws CryptoException
+   */
+  public function setValidatorKeyFingerprint ( ?string $fingerprint ): self {
+    if ( $fingerprint !== null && !preg_match( '/^[0-9a-fA-F]{64}$/D', $fingerprint ) ) {
+      throw new CryptoException( 'validatorKeyFingerprint must be 64 hex characters' );
+    }
+    $this->validatorKeyFingerprint = $fingerprint === null ? null : strtolower( $fingerprint );
+    return $this;
+  }
+
+  /**
+   * Refuses a validator ML-KEM key (base64) that does not match the pinned fingerprint.
+   *
+   * @param string $pubkey
+   *
+   * @throws CryptoException
+   */
+  private function checkValidatorKey ( string $pubkey ): void {
+    if ( $this->validatorKeyFingerprint === null ) {
+      return;
+    }
+    if ( $pubkey === '' ) {
+      throw new CryptoException( 'Validator sent no ML-KEM key; a fingerprint is pinned' );
+    }
+    $raw = base64_decode( $pubkey, true );
+    if ( $raw === false || !hash_equals( $this->validatorKeyFingerprint, hash( 'sha256', $raw ) ) ) {
+      throw new CryptoException( 'Validator ML-KEM key does not match the pinned fingerprint' );
+    }
   }
 
   /**
@@ -1722,6 +1776,9 @@ class KnishIOClient {
     if ( !$authToken ) {
       return;
     }
+
+    // Refuse a validator key that does not match the pinned fingerprint
+    $this->checkValidatorKey( $authToken->getPubkey() );
 
     // Set auth data to apollo client
     $this->client()
