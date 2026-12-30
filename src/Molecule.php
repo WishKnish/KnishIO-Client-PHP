@@ -51,6 +51,7 @@ namespace WishKnish\KnishIO\Client;
 
 use JsonException;
 use SodiumException;
+use Throwable;
 use WishKnish\KnishIO\Client\Exception\MetaMissingException;
 use WishKnish\KnishIO\Client\Exception\MoleculeAtomsMissingException;
 use WishKnish\KnishIO\Client\Exception\MoleculeSignatureMalformedException;
@@ -58,10 +59,16 @@ use WishKnish\KnishIO\Client\Exception\StackableUnitAmountException;
 use WishKnish\KnishIO\Client\Exception\TransferAmountException;
 use WishKnish\KnishIO\Client\Exception\TransferBalanceException;
 use WishKnish\KnishIO\Client\Exception\TransferWalletException;
+use WishKnish\KnishIO\Client\Exception\UnknownOutcomeException;
 use WishKnish\KnishIO\Client\Exception\WalletSignatureException;
+use WishKnish\KnishIO\Client\HttpClient\HttpClientInterface;
+use WishKnish\KnishIO\Client\Libraries\Amount;
+use WishKnish\KnishIO\Client\Libraries\CheckMolecule;
 use WishKnish\KnishIO\Client\Libraries\Crypto;
 use WishKnish\KnishIO\Client\Libraries\Rule;
 use WishKnish\KnishIO\Client\Libraries\Strings;
+use WishKnish\KnishIO\Client\Recovery\RecoveryHandle;
+use WishKnish\KnishIO\Client\Recovery\SignedProposals;
 use WishKnish\KnishIO\Client\Versions\Versions;
 
 /**
@@ -89,6 +96,9 @@ class Molecule extends MoleculeStructure {
 
   /** False for a molecule read from JSON without cellSlugOrigin, which JS toJSON then omits (undefined) */
   private bool $hasCellSlugOrigin = true;
+
+  /** The client this molecule is signed for; without one, sign() does not watch the signing position */
+  private ?HttpClientInterface $signingClient = null;
 
 
   /**
@@ -357,15 +367,16 @@ class Molecule extends MoleculeStructure {
    * when it has one) and the new units (stackable/non-fungible only).
    *
    * @param Wallet $creditedWallet the identity's existing wallet for the token, or a new one
-   * @param int $amount fungible amount; with units it must be 0 or equal to the unit count
+   * @param int|float|string $amount fungible amount; with units it must be 0 or equal to the unit count
    * @param array $tokenUnits new units as [id, name, metas] triples (stackable/non-fungible)
    *
    * @return $this
    * @throws JsonException
    * @throws SodiumException
    */
-  public function replenishToken ( Wallet $creditedWallet, int $amount, array $tokenUnits = [] ): Molecule {
+  public function replenishToken ( Wallet $creditedWallet, int|float|string $amount, array $tokenUnits = [] ): Molecule {
 
+    $amount = Amount::exact( $amount );
     $units = Wallet::getTokenUnits( $tokenUnits );
 
     if ( $units ) {
@@ -450,7 +461,7 @@ class Molecule extends MoleculeStructure {
       throw new TransferBalanceException( 'Token fusion unit id already exists in the source wallet' );
     }
 
-    $balance = (int) $this->sourceWallet->balance;
+    $balance = $this->sourceWallet->balance;
     if ( $balance < $fusedCount ) {
       throw new TransferBalanceException();
     }
@@ -513,14 +524,15 @@ class Molecule extends MoleculeStructure {
   }
 
   /**
-   * @param int $amount
+   * @param int|float|string $amount
    *
    * @return $this
    * @throws JsonException
    * @throws SodiumException
    */
-  public function burnToken ( int $amount ): Molecule {
+  public function burnToken ( int|float|string $amount ): Molecule {
 
+    $amount = Amount::exact( $amount );
     if ( $amount < 0 ) {
       throw new TransferAmountException( 'Number of tokens being burned must be a positive value.' );
     }
@@ -574,14 +586,15 @@ class Molecule extends MoleculeStructure {
    * regenerated wallet receiving the remainder
    *
    * @param Wallet $recipientWallet
-   * @param int $amount
+   * @param int|float|string $amount
    *
    * @return $this
    * @throws JsonException
    * @throws SodiumException
    */
-  public function initValue ( Wallet $recipientWallet, int $amount ): Molecule {
+  public function initValue ( Wallet $recipientWallet, int|float|string $amount ): Molecule {
 
+    $amount = Amount::credit( $amount );
     if ( !$this->sourceWallet->hasEnoughBalance( $amount ) ) {
       throw new TransferBalanceException();
     }
@@ -620,7 +633,7 @@ class Molecule extends MoleculeStructure {
    * Multi-recipient sibling of initValue (WP line 544). $recipientWallets is parallel to $amounts.
    *
    * @param Wallet[] $recipientWallets
-   * @param int[] $amounts
+   * @param array<int|float|string> $amounts
    *
    * @return $this
    * @throws JsonException
@@ -628,7 +641,8 @@ class Molecule extends MoleculeStructure {
    */
   public function initValues ( array $recipientWallets, array $amounts ): Molecule {
 
-    $total = array_sum( $amounts );
+    $amounts = array_map( Amount::credit( ... ), $amounts );
+    $total = Amount::total( $amounts );
 
     if ( !$this->sourceWallet->hasEnoughBalance( $total ) ) {
       throw new TransferBalanceException();
@@ -665,15 +679,16 @@ class Molecule extends MoleculeStructure {
   }
 
   /**
-   * @param int $amount
+   * @param int|float|string $amount
    * @param array $tradeRates
    *
    * @return $this
    * @throws JsonException
    * @throws SodiumException
    */
-  public function initDepositBuffer ( int $amount, array $tradeRates ): Molecule {
+  public function initDepositBuffer ( int|float|string $amount, array $tradeRates ): Molecule {
 
+    $amount = Amount::credit( $amount );
     if ( !$this->sourceWallet->hasEnoughBalance( $amount ) ) {
       throw new TransferBalanceException();
     }
@@ -722,7 +737,8 @@ class Molecule extends MoleculeStructure {
   public function initWithdrawBuffer ( array $recipients ): Molecule {
 
     // Get the final sum of the recipients amount
-    $amount = array_sum( $recipients );
+    $recipients = array_map( Amount::credit( ... ), $recipients );
+    $amount = Amount::total( $recipients );
 
     // Check sender's wallet balance
     if ( !$this->sourceWallet->hasEnoughBalance( $amount ) ) {
@@ -848,14 +864,16 @@ class Molecule extends MoleculeStructure {
    * Initialize a C-type molecule to issue a new type of token
    *
    * @param Wallet $recipientWallet - wallet receiving the tokens. Needs to be initialized for the new token beforehand.
-   * @param int $amount - how many of the token we are initially issuing (for fungible tokens only)
+   * @param int|float|string $amount - how many of the token we are initially issuing (for fungible tokens only)
    * @param array $metas - additional fields to configure the token
    *
    * @return $this
    * @throws JsonException
    * @throws SodiumException
    */
-  public function initTokenCreation ( Wallet $recipientWallet, int $amount, array $metas ): Molecule {
+  public function initTokenCreation ( Wallet $recipientWallet, int|float|string $amount, array $metas ): Molecule {
+
+    $amount = Amount::exact( $amount );
 
     // Atom meta with new wallet data
     $meta = new AtomMeta( $metas );
@@ -980,7 +998,7 @@ class Molecule extends MoleculeStructure {
 
   /**
    * @param string $token
-   * @param int $amount
+   * @param int|float|string $amount
    * @param string $recipientBundle
    * @param array $meta
    * @param string|null $batchId
@@ -989,7 +1007,9 @@ class Molecule extends MoleculeStructure {
    * @throws JsonException
    * @throws SodiumException
    */
-  public function initTokenRequest ( string $token, int $amount, string $recipientBundle, array $meta = [], ?string $batchId = null ): Molecule {
+  public function initTokenRequest ( string $token, int|float|string $amount, string $recipientBundle, array $meta = [], ?string $batchId = null ): Molecule {
+
+    $amount = Amount::exact( $amount );
 
     // Set molecule as local
     $this->local = 1;
@@ -1039,12 +1059,58 @@ class Molecule extends MoleculeStructure {
   }
 
   /**
+   * Has sign() reserve the signing position: from then on the clients of this process sign and send
+   * nothing else there. The molecules of a client, and those given to a mutation, have this set.
+   *
+   * @param HttpClientInterface $client the one that is to send the molecule
+   *
+   * @return $this
+   */
+  public function signFor ( HttpClientInterface $client ): static {
+    $this->signingClient = $client;
+    return $this;
+  }
+
+  /**
+   * Signs the molecule after its contents have passed the checks, so that invalid input does not use
+   * up the signing position
+   *
+   * @param Wallet|null $senderWallet as for check()
+   *
+   * @throws JsonException
+   * @throws SodiumException
+   */
+  public function signChecked ( ?Wallet $senderWallet = null ): void {
+    $this->atoms = Atom::sortAtoms( $this->atoms );
+    $this->molecularHash = Atom::hashAtoms( $this->atoms );
+    ( new CheckMolecule( $this ) )->contents( $senderWallet );
+    $this->sign();
+    $this->check( $senderWallet );
+  }
+
+  /**
+   * @param Wallet|null $senderWallet
+   *
+   * @throws JsonException
+   */
+  public function check ( ?Wallet $senderWallet = null ): void {
+    try {
+      parent::check( $senderWallet );
+    }
+    catch ( Throwable $e ) {
+      throw ( $this->signingClient ? SignedProposals::find( $this->molecularHash ) : null )?->attachTo( $e ) ?? $e;
+    }
+  }
+
+  /**
    * Creates a one-time signature for a molecule and breaks it up across multiple atoms within that
    * molecule. The key is derived at signingOtsVersion(); the signature is then compressed.
    *
    * @param bool $anonymous
    * @param bool $compressed
    * @throws SodiumException
+   * @throws JsonException
+   * @throws UnknownOutcomeException when signFor() is set and another molecule was signed at this position
    */
   public function sign ( bool $anonymous = false, bool $compressed = true ): void {
     if ( empty( $this->atoms ) || !empty( array_filter( $this->atoms, static function ( $atom ) {
@@ -1077,21 +1143,41 @@ class Molecule extends MoleculeStructure {
       throw new WalletSignatureException();
     }
 
-    // Generate the private signing key for this molecule
-    $key = Wallet::generateKey( $this->secret, $firstAtom->token, $signingPosition, $this->signingOtsVersion() );
-
-    // Building a one-time-signature
-    $signatureFragments = $this->signatureFragments( $key );
-
-    // Compressing the OTS
-    if ( $compressed ) {
-      $signatureFragments = Strings::hexToBase64( $signatureFragments );
+    // The position is held before the signature exists: another fiber may run in between
+    $isReserved = false;
+    if ( $this->signingClient !== null ) {
+      // What cannot be sent is not signed either
+      json_encode( $this, JSON_THROW_ON_ERROR );
+      $isReserved = SignedProposals::reserve( Crypto::generateBundleHash( $this->secret ), $signingPosition, $this->molecularHash );
     }
 
-    // Chunking the signature across multiple atoms
-    $chunkedSignature = Strings::chunkSubstr( $signatureFragments, ceil( mb_strlen( $signatureFragments ) / count( $this->atoms ) ) );
+    try {
+      // Generate the private signing key for this molecule
+      $key = Wallet::generateKey( $this->secret, $firstAtom->token, $signingPosition, $this->signingOtsVersion() );
+
+      // Building a one-time-signature
+      $signatureFragments = $this->signatureFragments( $key );
+
+      // Compressing the OTS
+      if ( $compressed ) {
+        $signatureFragments = Strings::hexToBase64( $signatureFragments );
+      }
+
+      // Chunking the signature across multiple atoms
+      $chunkedSignature = Strings::chunkSubstr( $signatureFragments, ceil( mb_strlen( $signatureFragments ) / count( $this->atoms ) ) );
+    }
+    catch ( Throwable $e ) {
+      if ( $isReserved ) {
+        SignedProposals::release( $this->molecularHash );
+      }
+      throw $e;
+    }
     foreach ( $chunkedSignature as $chunkCount => $chunk ) {
       $this->atoms[ $chunkCount ]->otsFragment = $chunk;
+    }
+
+    if ( $this->signingClient !== null ) {
+      SignedProposals::record( RecoveryHandle::forMolecule( $this->signingClient->getUri(), $this ), SignedProposals::SIGNED );
     }
   }
 
@@ -1285,7 +1371,7 @@ class Molecule extends MoleculeStructure {
           );
           
           // Set additional properties for validation context
-          $sourceWallet->balance = $swData['balance'] ?? 0;
+          $sourceWallet->balance = Amount::exact($swData['balance'] ?? 0);
           $sourceWallet->address = $swData['address'] ?? null;
           $sourceWallet->bundle = $swData['bundle'] ?? null;
           
@@ -1304,7 +1390,7 @@ class Molecule extends MoleculeStructure {
           );
           
           // Set additional properties for validation context
-          $remainderWallet->balance = $rwData['balance'] ?? 0;
+          $remainderWallet->balance = Amount::exact($rwData['balance'] ?? 0);
           $remainderWallet->address = $rwData['address'] ?? null;
           $remainderWallet->bundle = $rwData['bundle'] ?? null;
           

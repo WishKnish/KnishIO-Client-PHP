@@ -52,6 +52,7 @@ namespace WishKnish\KnishIO\Client\Response;
 use JsonException;
 use WishKnish\KnishIO\Client\Exception\InvalidResponseException;
 use WishKnish\KnishIO\Client\MoleculeStructure;
+use WishKnish\KnishIO\Client\Recovery\RecoveryHandle;
 
 /**
  * Class ResponseMolecule
@@ -67,10 +68,40 @@ class ResponseMolecule extends Response {
   /**
    * @var mixed
    */
-  protected mixed $payload;
+  protected mixed $payload = null;
 
   /**
-   * Initialization
+   * @var JsonException|null Why the payload could not be decoded
+   */
+  private ?JsonException $payloadError = null;
+
+  /**
+   * @var RecoveryHandle|null
+   */
+  private ?RecoveryHandle $recoveryHandle = null;
+
+  /**
+   * The molecule the ledger rejected, or null when it was accepted. When the reason was temporary
+   * (the validator was catching up, had stopped writing, or the cell was inactive), send it again with
+   * KnishIOClient::resubmit(): as long as the ledger reports the same head, nothing else can be signed
+   * there.
+   *
+   * @return RecoveryHandle|null
+   */
+  public function recoveryHandle (): ?RecoveryHandle {
+    return $this->recoveryHandle;
+  }
+
+  /**
+   * @param RecoveryHandle $recoveryHandle
+   */
+  public function setRecoveryHandle ( RecoveryHandle $recoveryHandle ): void {
+    $this->recoveryHandle = $recoveryHandle;
+  }
+
+  /**
+   * Initialization. An unreadable payload is kept for payload() to report: the ledger's verdict
+   * stands without it.
    */
   public function init (): void {
 
@@ -79,7 +110,6 @@ class ResponseMolecule extends Response {
 
     // A rejected molecule carries no payload
     if ( !is_string( $payload_json ) ) {
-      $this->payload = null;
       return;
     }
 
@@ -87,9 +117,8 @@ class ResponseMolecule extends Response {
     try {
       $this->payload = json_decode( $payload_json, true, 512, JSON_THROW_ON_ERROR );
     }
-    catch ( JsonException ) {
-      // Unable to decode JSON response?
-      /** @TODO Add proper handing of JSON errors */
+    catch ( JsonException $e ) {
+      $this->payloadError = $e;
     }
   }
 
@@ -148,8 +177,12 @@ class ResponseMolecule extends Response {
 
   /**
    * @return mixed
+   * @throws InvalidResponseException when the validator sent a payload that is not valid JSON
    */
   public function payload (): mixed {
+    if ( $this->payloadError !== null ) {
+      throw new InvalidResponseException( 'The payload of the molecule is not valid JSON. Its ledger status is "' . $this->status() . '".', 2, $this->payloadError );
+    }
     return $this->payload;
   }
 

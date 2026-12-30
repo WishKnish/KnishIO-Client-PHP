@@ -73,8 +73,7 @@ class MutationCreateToken extends MutationProposeMolecule {
 
     // Fill the molecule
     $this->molecule->initTokenCreation( $recipientWallet, $amount, $meta );
-    $this->molecule->sign();
-    $this->molecule->check();
+    $this->molecule->signChecked();
 
     return $this;
   }

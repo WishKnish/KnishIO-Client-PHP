@@ -67,8 +67,7 @@ class MutationWithdrawBufferToken extends MutationProposeMolecule {
    */
   public function fillMolecule ( array $recipients ): self {
     $this->molecule->initWithdrawBuffer( $recipients );
-    $this->molecule->sign();
-    $this->molecule->check( $this->molecule->sourceWallet() );
+    $this->molecule->signChecked( $this->molecule->sourceWallet() );
 
     return $this;
   }

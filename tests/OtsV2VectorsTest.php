@@ -2,7 +2,6 @@
 
 namespace WishKnish\KnishIO\Client\Tests;
 
-use PHPUnit\Framework\TestCase;
 use ReflectionMethod;
 use WishKnish\KnishIO\Client\Atom;
 use WishKnish\KnishIO\Client\AtomMeta;
@@ -157,7 +156,7 @@ class OtsV2VectorsTest extends TestCase {
   private const CLIENT_POSITION = 'b0b1b2b3b4b5b6b7b8b9babbbcbdbebfb0b1b2b3b4b5b6b7b8b9babbbcbdbebf';
 
   private static function clientSecret (): string {
-    return Crypto::generateSecret( 'ots-v2-client-level', 2048 );
+    return Crypto::generateSecret( 'ots-v2-client-level' . self::$identity, 2048 );
   }
 
   private static function ledgerWallet ( string $address ): Wallet {

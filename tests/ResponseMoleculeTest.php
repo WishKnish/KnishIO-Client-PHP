@@ -12,6 +12,7 @@ namespace WishKnish\KnishIO\Client\Tests;
 use JsonException;
 use WishKnish\KnishIO\Client\Exception\InvalidResponseException;
 use WishKnish\KnishIO\Client\Response\ResponseMolecule;
+use WishKnish\KnishIO\Client\Response\ResponseRequestAuthorization;
 
 /**
  * A rejected ProposeMolecule carries `payload: null`. Initialising the response must not hand
@@ -80,6 +81,26 @@ class ResponseMoleculeTest extends TestCase {
     $this->assertSame( [], $deprecations );
     $this->assertSame( [ 'token' => 'jwt', 'expiresAt' => 1 ], $response->payload() );
     $this->assertTrue( $response->success() );
+  }
+
+  /**
+   * An unreadable payload is a typed error of payload(); the ledger's verdict stays readable
+   */
+  public function testMalformedPayloadIsATypedErrorAndKeepsTheVerdict (): void {
+    foreach ( [ ResponseMolecule::class, ResponseRequestAuthorization::class ] as $class ) {
+      foreach ( [ '{"token":', '' ] as $payload ) {
+        $response = new $class( null, json_encode( [ 'data' => [ 'ProposeMolecule' => [ 'molecularHash' => 'abc', 'status' => 'accepted', 'payload' => $payload ] ] ], JSON_THROW_ON_ERROR ) );
+        $this->assertTrue( $response->success() );
+        $this->assertSame( 'abc', $response->getMolecularHash() );
+        try {
+          $response->payload();
+          $this->fail( 'the payload cannot be read' );
+        }
+        catch ( InvalidResponseException $e ) {
+          $this->assertInstanceOf( JsonException::class, $e->getPrevious() );
+        }
+      }
+    }
   }
 
   /**

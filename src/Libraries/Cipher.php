@@ -57,12 +57,15 @@ use GraphQL\Language\AST\OperationDefinitionNode;
 use GraphQL\Language\Parser;
 use GuzzleHttp\Handler\CurlHandler;
 use GuzzleHttp\HandlerStack;
+use GuzzleHttp\Promise\PromiseInterface;
 use GuzzleHttp\Psr7\Utils;
 use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
 use WishKnish\KnishIO\Client\Exception\CodeException;
 use WishKnish\KnishIO\Client\Exception\InvalidRequestException;
 use WishKnish\KnishIO\Client\Exception\InvalidResponseException;
+use WishKnish\KnishIO\Client\HttpClient\Dispatch;
+use WishKnish\KnishIO\Client\HttpClient\OneShotStream;
 use WishKnish\KnishIO\Client\Wallet;
 
 class Cipher {
@@ -124,6 +127,46 @@ class Cipher {
   }
 
   /**
+   * Whether there is a wallet and a server key to encrypt with
+   *
+   * @return bool
+   */
+  public function hasKeys (): bool {
+    return $this->wallet !== null && $this->pubkey !== null && $this->pubkey !== '';
+  }
+
+  /**
+   * @return array{0: Wallet|null, 1: string|null} the wallet and the server key
+   */
+  public function keys (): array {
+    return [ $this->wallet, $this->pubkey ];
+  }
+
+  /**
+   * @param Wallet|null $wallet
+   * @param string|null $pubkey
+   */
+  public function setKeys ( ?Wallet $wallet, ?string $pubkey ): void {
+    $this->wallet = $wallet;
+    $this->pubkey = $pubkey;
+  }
+
+  /**
+   * Hands a request to the transport. One that carries a Dispatch gets a body that can be sent only
+   * once: Guzzle replays a rewindable body when libcurl gives up on a reused connection.
+   *
+   * @param callable $handler
+   * @param RequestInterface $request
+   * @param array $options
+   *
+   * @return PromiseInterface
+   */
+  private function forward ( callable $handler, RequestInterface $request, array $options ): PromiseInterface {
+    $dispatch = $options[ Dispatch::OPTION ] ?? null;
+    return $handler( $dispatch ? $request->withBody( new OneShotStream( $request->getBody(), $dispatch ) ) : $request, $options );
+  }
+
+  /**
    * @return Closure
    */
   protected function handler (): Closure {
@@ -131,6 +174,10 @@ class Cipher {
     return function ( callable $handler ) {
 
       return function ( RequestInterface $request, array $options ) use ( $handler ) {
+
+        if ( isset( $options[ Dispatch::OPTION ] ) ) {
+          $options[ Dispatch::OPTION ]->observed = true;
+        }
 
         if ( array_get( $options, 'encrypt', false ) ) {
 
@@ -153,7 +200,7 @@ class Cipher {
             ];
 
             if ( in_array( true, $conditions, true ) ) {
-              return $handler( $request, $options );
+              return $this->forward( $handler, $request, $options );
             }
 
             // PQ-transport (cycle 165): the live CipherHash transport is post-quantum ML-KEM
@@ -175,13 +222,13 @@ class Cipher {
             $content = Utils::streamFor( json_encode( $content, JSON_THROW_ON_ERROR ) );
 
             // Send a request
-            return $handler( $request->withBody( $content ), $options )->then( $this->response( $options ) );
+            return $this->forward( $handler, $request->withBody( $content ), $options )->then( $this->response( $options ) );
           }
 
           throw new InvalidRequestException();
         }
 
-        return $handler( $request, $options );
+        return $this->forward( $handler, $request, $options );
       };
     };
   }
@@ -194,6 +241,10 @@ class Cipher {
   protected function response ( array $options ): Closure {
 
     return function ( ResponseInterface $response ) use ( $options ) {
+
+      if ( isset( $options[ Dispatch::OPTION ] ) ) {
+        $options[ Dispatch::OPTION ]->status = $response->getStatusCode();
+      }
 
       if ( array_get( $options, 'encrypt', false ) ) {
 

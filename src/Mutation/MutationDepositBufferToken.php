@@ -59,17 +59,16 @@ use SodiumException;
 class MutationDepositBufferToken extends MutationProposeMolecule {
 
   /**
-   * @param int $amount
+   * @param int|float|string $amount
    * @param array $tradeRates
    *
    * @return $this
    * @throws JsonException
    * @throws SodiumException
    */
-  public function fillMolecule ( int $amount, array $tradeRates ): self {
+  public function fillMolecule ( int|float|string $amount, array $tradeRates ): self {
     $this->molecule->initDepositBuffer( $amount, $tradeRates );
-    $this->molecule->sign();
-    $this->molecule->check( $this->molecule->sourceWallet() );
+    $this->molecule->signChecked( $this->molecule->sourceWallet() );
 
     return $this;
   }

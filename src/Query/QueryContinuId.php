@@ -50,6 +50,7 @@ License: https://github.com/WishKnish/KnishIO-Client-PHP/blob/master/LICENSE
 namespace WishKnish\KnishIO\Client\Query;
 
 use JsonException;
+use WishKnish\KnishIO\Client\Exception\InvalidResponseException;
 use WishKnish\KnishIO\Client\Response\ResponseContinuId;
 
 /**
@@ -85,9 +86,14 @@ class QueryContinuId extends Query {
    * @param string $response
    *
    * @return ResponseContinuId
-   * @throws JsonException
+   * @throws InvalidResponseException
    */
   public function createResponse ( string $response ): ResponseContinuId {
-    return new ResponseContinuId( $this, $response );
+    try {
+      return new ResponseContinuId( $this, $response );
+    }
+    catch ( JsonException $e ) {
+      throw new InvalidResponseException( 'The ContinuID response is not valid JSON.', 2, $e );
+    }
   }
 }

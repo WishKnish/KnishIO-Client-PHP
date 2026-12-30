@@ -26,7 +26,7 @@ class ClaimShadowWalletTest extends TestCase {
   private const POINTER = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 
   private static function secret (): string {
-    return Crypto::generateSecret( 'php-claim-shadow-wallet-test' );
+    return Crypto::generateSecret( 'php-claim-shadow-wallet-test' . self::$identity );
   }
 
   /**

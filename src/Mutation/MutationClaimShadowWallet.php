@@ -74,8 +74,7 @@ class MutationClaimShadowWallet extends MutationProposeMolecule {
 
     // Init shadow wallet claim
     $this->molecule->initShadowWalletClaim( $wallet );
-    $this->molecule->sign();
-    $this->molecule->check();
+    $this->molecule->signChecked();
 
     return $this;
   }

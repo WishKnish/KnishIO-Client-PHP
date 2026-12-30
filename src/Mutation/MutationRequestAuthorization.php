@@ -69,8 +69,7 @@ class MutationRequestAuthorization extends MutationProposeMolecule {
    */
   public function fillMolecule ( array $meta ): MutationRequestAuthorization {
     $this->molecule->initAuthorization( $meta );
-    $this->molecule->sign();
-    $this->molecule->check();
+    $this->molecule->signChecked();
 
     return $this;
   }

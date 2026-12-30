@@ -43,7 +43,7 @@ class PreSubmitCheckTest extends TestCase {
   private const POINTER = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 
   private static function secret (): string {
-    return Crypto::generateSecret( 'php-pre-submit-check-test' );
+    return Crypto::generateSecret( 'php-pre-submit-check-test' . self::$identity );
   }
 
   private static function continuIdBody (): string {

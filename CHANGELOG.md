@@ -21,6 +21,76 @@ not substantiate a detail, the entry says so instead of guessing.
   validator's raw ML-KEM public key, as the validator computes its `kem_fingerprint`). With a pin
   set, `setAuthToken` throws `CryptoException` for a key that is empty, not strict base64 or of
   another fingerprint, before the token or key is stored. Without it, any key is accepted as before.
+- Recovery of a write whose reply was lost. Every signed molecule is sent with a recovery receipt (a
+  digest in the GraphQL request's `extensions`; validators that do not know it ignore it).
+  `UnknownOutcomeException` carries the molecular hash and a `Recovery\RecoveryHandle`, which can be
+  stored with `toJson()`; `KnishIOClient::resolveOutcome()` answers `accepted`, `rejected`,
+  `pending` or `unknown` without signing in or signing, and `resubmit()` sends the identical
+  molecule once more. The recovery secret goes only over https, to a loopback host or inside an
+  encrypted session. `MutationProposeMolecule::recoveryHandle()` gives the handle before sending.
+  A handle read back after a restart protects its signing position like the original attempt did. When
+  the session has expired or is gone, `resubmit()` signs in for that one request from a fresh `AUTH`
+  wallet and drops that session afterwards. If the validator answers a write with 401, the client
+  drops its session, and `resubmit()` signs in for itself.
+- `Recovery\RecoveryHandle::of( $exception )` and `recoveryHandle()` on every SDK exception: the signed
+  molecule the exception is about, or null when nothing was signed. A write the validator refused with
+  HTTP 400, 401, 403, 404, 413 or 429 keeps its `InvalidResponseException`, and one that could not be
+  sent (refused connection, missing encryption keys, failed check) keeps its error type; both carry
+  the handle to `resubmit()`. The response of a rejected write has `recoveryHandle()` too, for a
+  rejection with a temporary reason.
+
+### Changed
+
+- **A write can now throw `UnknownOutcomeException`.** A timeout, a dropped connection, HTTP 408 or
+  5xx, an unreadable reply, a reply without this molecule's final status, or "Molecule with this hash
+  already exists" is neither a success nor a rejection, and no longer surfaces as a Guzzle exception,
+  a `JsonException` or a rejected response. A login falls back to a fresh `AUTH` wallet only when the
+  ledger rejected the first attempt.
+- **Within one PHP process, a signing position is used for one molecule only,** counted from the moment
+  the SDK signs, also when the molecule is never sent, the validator refuses it or the ledger rejects
+  it. All clients of the process share the record, which lasts until the process ends; other
+  processes, workers and PHP-FPM requests do not see it (see the README). The client now remembers
+  the position and throws `UnknownOutcomeException`, naming the earlier molecule and what became of
+  it, instead of signing another molecule or a login there. The next write goes on as soon as the
+  ledger reports a new ContinuID head, which it does after an accepted and normally also after a
+  rejected molecule. After a refused request or a failed connection the head stays, so send the same
+  molecule again with `resubmit()`. A failure before signing uses up nothing, and the client's own
+  operations now check amounts, metadata and policies before they sign. A molecule you sign outside
+  the client is known to it once you submit it there.
+- Signing in with a secret that does not derive the wallet at the identity's ContinuID head throws
+  `WalletSignatureException`, as writes already did, and sends nothing. It used to sign in from a
+  fresh `AUTH` wallet, which gave a session that could not write. Heads made under OTS version 1 or
+  2 are both recognized.
+- Mutations are sent at most once: each one uses its own connection and a body that cannot be replayed.
+  Queries keep their connection reuse. No request follows a redirect, also with a custom Guzzle
+  handler, so tokens and signing positions are not taken from or sent to another host.
+- A reply with an HTTP status outside 2xx is always an exception (`InvalidResponseException`, or
+  `UnauthenticatedException` as before), whatever its body says. `getCode()` is the HTTP status.
+- Token amounts accept `int|float|string` and must be whole numbers in the signed 64-bit range. A
+  fraction, a float above 2^53 - 1, an out-of-range or negative amount throws
+  `TransferAmountException` before any request; fractions were cut off before. A subclass that
+  overrides one of these methods with `int $amount` must widen its parameter. `Atom::getValue()`
+  returns an `int` for whole numbers.
+- `requestAuthToken()` keeps the client's current cell when `$cellSlug` is omitted, also in calls such
+  as `requestAuthToken( $secret, encrypt: true )`; pass `null` to sign in without a cell. Signing in
+  to another cell drops the session of the previous one first. A subclass that overrides the method
+  must accept `string|false|null $cellSlug = false`.
+
+### Fixed
+
+- Transfers, burns and buffer deposits and withdrawals from balances above 2^53 were refused as
+  unbalanced: conservation is now checked exactly.
+- A ContinuID reply with errors, a failure status, or a malformed or foreign wallet was taken for "no
+  head" or for the head, and a molecule was signed on it. Only an explicit `null` without errors now
+  starts a new chain. The same holds for a failed balance or token read before a write.
+- After a molecule built by the caller, or one sent through another copy of the client, the next write
+  signed from the client's remembered ContinuID position, which that molecule had already used up. The
+  client now asks the ledger again. The same applies after `setSecret()` with another secret.
+- A write whose reply was lost on a reused connection was sent a second time and then reported as
+  rejected although it had been stored.
+- A malformed molecule payload threw "must not be accessed before initialization". `payload()` now
+  throws `InvalidResponseException` with the `JsonException` as its cause; `status()`, `success()` and
+  `getMolecularHash()` stay readable.
 
 ## [1.9.0] — 2026-12-08
 

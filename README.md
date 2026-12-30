@@ -120,6 +120,11 @@ This document will explain both ways.
 
    (**Note:** The `$secret` parameter can be a salted combination of username + password, a biometric hash, an existing user identifier from an external authentication process, for example)
 
+   The login uses the client's current cell. Pass `cellSlug: 'other-cell'` to switch, or `cellSlug: null` to sign in without one.
+
+   `WalletSignatureException` means the ledger's current wallet for this identity was not made from this secret. Nothing was sent, because a session opened that way could not write.
+
+
 4. Begin using `$client` to trigger commands described below...
 
 ### KnishIOClient Methods
@@ -314,6 +319,80 @@ This document will explain both ways.
   $fingerprintData = $client->getFingerprintData();
   print_r($fingerprintData);
   ```
+
+### When the reply to a write is lost
+
+A timeout or a dropped connection does not tell whether the ledger stored the molecule. The SDK sends
+each molecule once and throws `UnknownOutcomeException` in that case. Do not repeat the call: ask what
+happened to the molecule it already signed.
+
+```php
+use WishKnish\KnishIO\Client\Exception\UnknownOutcomeException;
+use WishKnish\KnishIO\Client\Recovery\ProposalOutcome;
+
+try {
+    $response = $client->createMeta('Pokemon', 'Charizard', ['type' => 'fire']);
+}
+catch (UnknownOutcomeException $e) {
+    $handle = $e->handle(); // $handle->toJson() can be stored; keep it as safe as a password
+
+    $outcome = $client->resolveOutcome($handle);
+    if ($outcome->status === ProposalOutcome::UNKNOWN) {
+        // No answer about it: the identical molecule may be sent once more
+        $response = $client->resubmit($handle);
+    }
+}
+```
+
+`pending` means the validator is still deciding: resolve it again later. This works without a session,
+so a lost login is resolved the same way before signing in again.
+
+Within one PHP process, the SDK's clients sign one molecule only at a signing position, whatever
+becomes of it. After an accepted or rejected molecule the ledger normally reports a new position, and
+the next write simply uses it. As long as it reports the old one, the client throws
+`UnknownOutcomeException` instead of signing something else there. `molecularHash()` is the earlier
+molecule, and `handle()` its handle, or null when it was accepted.
+
+All clients of the process share this record, and it lasts until the process ends. **Another process
+does not see it:** a second worker, a restarted script and, under PHP-FPM, every new request start
+without it. If several of them write for one identity, let only one write at a time. Store the handle
+of every write that was not accepted, and settle it with `resolveOutcome()` or `resubmit()` before the
+next write.
+
+That matters most when the write failed without being executed: the validator could not be reached
+(a Guzzle `ConnectException`), or it refused the request with HTTP 400, 401, 403, 404, 413 or 429
+(`InvalidResponseException`). The position is used up as soon as the molecule is signed. Do not build
+the write again: once the cause is gone, send the same molecule.
+
+```php
+use WishKnish\KnishIO\Client\Recovery\RecoveryHandle;
+
+catch (Exception $e) {
+    $handle = RecoveryHandle::of($e); // null: nothing was signed, the write can simply be repeated
+    if ($handle !== null) {
+        $response = $client->resubmit($handle); // when the validator is reachable, or after waiting, for 429
+    }
+}
+```
+
+A write the ledger rejected returns a response, whose `recoveryHandle()` is the molecule. If the reason
+was temporary (the validator was catching up, had stopped writing, or the cell was inactive), send it
+again with `resubmit()`. Otherwise go on with the next write. Should the ledger still report the old
+position then, this process cannot use it again.
+
+This covers every molecule the SDK signs for you, also one you built and gave to
+`createMoleculeMutation()`. One you sign yourself, with `new Molecule(...)` and `sign()`, is known only
+once you submit it through a client, so keep track of its position yourself.
+
+Without a live session, `resubmit()` signs in for that one request and drops the session, so call
+`requestAuthToken()` before the next write. This is also the case after a 401. After a restart, read
+the handle back with `RecoveryHandle::fromJson()` and call `setSecret()` first; if the molecule was
+sent encrypted, also call `switchEncryption(true)`.
+
+### Token amounts
+
+Amounts are whole numbers in the signed 64-bit range. Pass an `int` or a decimal string; a float is
+accepted only up to 2^53 - 1, and fractions throw `TransferAmountException`.
 
 ## Advanced Usage: Working with Molecules
 

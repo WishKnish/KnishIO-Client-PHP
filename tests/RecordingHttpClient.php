@@ -17,6 +17,8 @@ use WishKnish\KnishIO\Client\HttpClient\HttpClient;
 /**
  * Offline HTTP client: records every request and answers from a queue of canned GraphQL bodies.
  * It extends HttpClient because KnishIOClient stores its client in a `HttpClient`-typed property.
+ * A canned molecularHash of 64 `a` stands for the hash of the submitted molecule, which a validator
+ * echoes.
  */
 final class RecordingHttpClient extends HttpClient {
 
@@ -36,6 +38,8 @@ final class RecordingHttpClient extends HttpClient {
     if ( !$this->bodies ) {
       throw new \RuntimeException( 'RecordingHttpClient: unexpected request #' . count( $this->requests ) . ': ' . (string) $request->getBody() );
     }
-    return new Response( 200, [ 'Content-Type' => 'application/json' ], array_shift( $this->bodies ) );
+    $molecularHash = json_decode( (string) $request->getBody(), true )[ 'variables' ][ 'molecule' ][ 'molecularHash' ] ?? '';
+    $body = str_replace( '"molecularHash":"' . str_repeat( 'a', 64 ) . '"', '"molecularHash":"' . $molecularHash . '"', array_shift( $this->bodies ) );
+    return new Response( 200, [ 'Content-Type' => 'application/json' ], $body );
   }
 }

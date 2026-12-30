@@ -57,6 +57,7 @@ use GuzzleHttp\RequestOptions;
 use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
 use WishKnish\KnishIO\Client\Libraries\Cipher;
+use WishKnish\KnishIO\Client\Query\Query;
 use WishKnish\KnishIO\Client\Wallet;
 
 /**
@@ -84,6 +85,11 @@ class HttpClient extends Client implements HttpClientInterface {
    * @var array
    */
   private array $config;
+
+  /**
+   * @var Query|null
+   */
+  private ?Query $lastProposal = null;
 
   /**
    * HttpClient constructor.
@@ -210,6 +216,55 @@ class HttpClient extends Client implements HttpClientInterface {
     $this->setAuthToken( $token );
     $this->setPubkey( $pubkey );
     $this->setWallet( $wallet );
+  }
+
+  /**
+   * Forgets the session: its token, wallet and validator key
+   */
+  public function clearAuthData (): void {
+    $this->authToken = null;
+    $this->cipher->setKeys( null, null );
+  }
+
+  /**
+   * @return array{0: string, 1: string|null, 2: Wallet|null, 3: string|null} URI, token, wallet and
+   *   validator key, for restoreSession()
+   */
+  public function session (): array {
+    return [ $this->uri, $this->authToken, ...$this->cipher->keys() ];
+  }
+
+  /**
+   * @param array $session from session()
+   */
+  public function restoreSession ( array $session ): void {
+    [ $this->uri, $this->authToken, $wallet, $pubkey ] = $session;
+    $this->cipher->setKeys( $wallet, $pubkey );
+  }
+
+  /**
+   * The mutation that last sent a molecule through this client, whoever built it
+   *
+   * @return Query|null
+   */
+  public function lastProposal (): ?Query {
+    return $this->lastProposal;
+  }
+
+  /**
+   * @param Query $proposal
+   */
+  public function setLastProposal ( Query $proposal ): void {
+    $this->lastProposal = $proposal;
+  }
+
+  /**
+   * Whether requests go out encrypted, with a session that has the keys for it
+   *
+   * @return bool
+   */
+  public function canEncrypt (): bool {
+    return $this->hasEncryption() && $this->cipher->hasKeys();
   }
 
   /**

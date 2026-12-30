@@ -80,6 +80,9 @@ class MutationProposeMolecule extends MutationProposeMoleculeStructure {
     parent::__construct( $client, $molecule, $query );
 
     $this->molecule = $molecule;
+
+    // Also a molecule the caller has built is guarded when the SDK signs it
+    $molecule->signFor( $client );
   }
 
   /**

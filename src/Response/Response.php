@@ -101,7 +101,8 @@ class Response {
     $this->originResponse = $json;
 
     // Json decode
-    $this->response = json_decode( $json, true, 512, JSON_THROW_ON_ERROR );
+    $response = json_decode( $json, true, 512, JSON_THROW_ON_ERROR );
+    $this->response = is_array( $response ) ? $response : null;
 
     // Set datakey from
     if ( $dataKey !== null ) {
@@ -161,7 +162,14 @@ class Response {
       throw new InvalidResponseException( $error );
     }
 
-    return array_get( $this->response, $this->dataKey );
+    $data = array_get( $this->response, $this->dataKey );
+
+    // A null next to errors is a failed read, not an absent record
+    if ( $data === null && !empty( $this->response[ 'errors' ] ) ) {
+      throw new InvalidResponseException( json_encode( $this->response[ 'errors' ] ) );
+    }
+
+    return $data;
   }
 
   /**

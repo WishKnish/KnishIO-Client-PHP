@@ -12,7 +12,9 @@ namespace WishKnish\KnishIO\Client\Tests;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Psr\Http\Message\RequestInterface;
 use WishKnish\KnishIO\Client\AuthToken;
+use WishKnish\KnishIO\Client\Exception\InvalidResponseException;
 use WishKnish\KnishIO\Client\Exception\TokenTypeException;
+use WishKnish\KnishIO\Client\Exception\WalletSignatureException;
 use WishKnish\KnishIO\Client\KnishIOClient;
 use WishKnish\KnishIO\Client\Libraries\Crypto;
 use WishKnish\KnishIO\Client\Molecule;
@@ -99,7 +101,7 @@ class AuthContinuIdSourceWalletTest extends TestCase {
   }
 
   private static function secret (): string {
-    return Crypto::generateSecret( self::SEED, 2048 );
+    return Crypto::generateSecret( self::SEED . self::$identity, 2048 );
   }
 
   public function testReturningIdentitySignsAuthorizationFromContinuIdPointer (): void {
@@ -138,22 +140,35 @@ class AuthContinuIdSourceWalletTest extends TestCase {
   }
 
   /**
-   * @return array<string, array{0: bool, 1: string}>
+   * @return array<string, array{0: string, 1: ?string}>
    */
-  public static function noUsablePointerProvider (): array {
+  public static function malformedPointerProvider (): array {
     return [
-      'no ContinuID wallet' => [ false, 'USER' ],
-      'non-USER wallet returned' => [ true, 'AUTH' ],
+      'non-USER wallet returned' => [ 'AUTH', str_repeat( 'b', 64 ) ],
+      'pointer without an address' => [ 'USER', null ],
     ];
   }
 
-  #[DataProvider( 'noUsablePointerProvider' )]
-  public function testNoUsablePointerSignsWithFreshAuthWallet ( bool $hasWallet, string $tokenSlug ): void {
+  #[DataProvider( 'malformedPointerProvider' )]
+  public function testMalformedPointerFailsTheLoginWithoutSigning ( string $tokenSlug, ?string $address ): void {
     $secret = self::secret();
-    $bundle = Crypto::generateBundleHash( $secret );
+    $http = new RecordingHttpClient( 'http://offline.invalid/graphql', [
+      self::continuIdBody( Crypto::generateBundleHash( $secret ), $tokenSlug, $address ),
+    ] );
+    try {
+      ( new KnishIOClient( 'http://offline.invalid/graphql', $http ) )->requestProfileAuthToken( $secret, false );
+      $this->fail( 'a login must not go on from an unusable pointer reply' );
+    }
+    catch ( InvalidResponseException ) {
+      $this->assertCount( 1, $http->requests, 'only the pointer query is sent' );
+    }
+  }
+
+  public function testNoPointerSignsWithFreshAuthWallet (): void {
+    $secret = self::secret();
 
     $http = new RecordingHttpClient( 'http://offline.invalid/graphql', [
-      self::continuIdBody( $hasWallet ? $bundle : null, $tokenSlug ),
+      self::continuIdBody( null ),
       self::authBody( true ),
     ] );
     $client = new KnishIOClient( 'http://offline.invalid/graphql', $http );
@@ -163,25 +178,44 @@ class AuthContinuIdSourceWalletTest extends TestCase {
     $proposals = self::proposals( $http->requests );
     $this->assertCount( 1, $proposals );
     $this->assertSame( 'AUTH', $proposals[ 0 ][ 0 ][ 'token' ] );
-    $this->assertNotSame( self::CONTINUID_POSITION, $proposals[ 0 ][ 0 ][ 'position' ] );
     $this->assertSame( 'AUTH', $client->getAuthToken()?->getWallet()->token );
   }
 
-  public function testPointerAddressMismatchSignsWithFreshAuthWallet (): void {
+  public function testPointerOfAnotherSecretRefusesTheLoginWithoutSigning (): void {
     $secret = self::secret();
-    $bundle = Crypto::generateBundleHash( $secret );
-
     $http = new RecordingHttpClient( 'http://offline.invalid/graphql', [
-      self::continuIdBody( $bundle, 'USER', str_repeat( 'b', 64 ) ),
+      self::continuIdBody( Crypto::generateBundleHash( $secret ), 'USER', str_repeat( 'b', 64 ) ),
       self::authBody( true ),
     ] );
     $client = new KnishIOClient( 'http://offline.invalid/graphql', $http );
 
-    $this->assertTrue( $client->requestProfileAuthToken( $secret, false )->success() );
+    try {
+      $client->requestProfileAuthToken( $secret, false );
+      $this->fail( 'a login must not go on from a pointer this secret does not derive' );
+    }
+    catch ( WalletSignatureException ) {
+      $this->assertCount( 1, $http->requests, 'only the pointer query is sent' );
+      $this->assertNull( $client->getRemainderWallet(), 'no molecule was built' );
+    }
+  }
 
-    $proposals = self::proposals( $http->requests );
-    $this->assertCount( 1, $proposals );
-    $this->assertSame( 'AUTH', $proposals[ 0 ][ 0 ][ 'token' ] );
+  public function testPointerDerivedUnderEitherOtsVersionSignsTheLogin (): void {
+    foreach ( [ 1, 2 ] as $pointerVersion ) {
+      foreach ( [ 1, 2 ] as $clientVersion ) {
+        $this->newIdentity();
+        $secret = self::secret();
+        $address = ( new Wallet( $secret, 'USER', self::CONTINUID_POSITION, otsVersion: $pointerVersion ) )->address;
+        $http = new RecordingHttpClient( 'http://offline.invalid/graphql', [
+          self::continuIdBody( Crypto::generateBundleHash( $secret ), 'USER', $address ),
+          self::authBody( true ),
+        ] );
+        $client = new KnishIOClient( 'http://offline.invalid/graphql', $http, otsVersion: $clientVersion );
+
+        $this->assertTrue( $client->requestProfileAuthToken( $secret, false )->success() );
+        [ $u ] = self::proposals( $http->requests )[ 0 ];
+        $this->assertSame( [ 'USER', self::CONTINUID_POSITION, $address ], [ $u[ 'token' ], $u[ 'position' ], $u[ 'walletAddress' ] ] );
+      }
+    }
   }
 
   public function testRejectedPointerLoginFallsBackOnceToAuthWallet (): void {
@@ -189,7 +223,7 @@ class AuthContinuIdSourceWalletTest extends TestCase {
     $bundle = Crypto::generateBundleHash( $secret );
 
     $http = new RecordingHttpClient( 'http://offline.invalid/graphql', [
-      self::continuIdBody( $bundle ),
+      self::continuIdBody( $bundle, 'USER', ( new Wallet( $secret, 'USER', self::CONTINUID_POSITION ) )->address ),
       self::authBody( false, 'pointer rejected' ),
       self::authBody( true ),
     ] );
@@ -209,7 +243,7 @@ class AuthContinuIdSourceWalletTest extends TestCase {
     $bundle = Crypto::generateBundleHash( $secret );
 
     $http = new RecordingHttpClient( 'http://offline.invalid/graphql', [
-      self::continuIdBody( $bundle ),
+      self::continuIdBody( $bundle, 'USER', ( new Wallet( $secret, 'USER', self::CONTINUID_POSITION ) )->address ),
       self::authBody( false, 'pointer rejected' ),
       self::authBody( false, 'fallback rejected' ),
     ] );

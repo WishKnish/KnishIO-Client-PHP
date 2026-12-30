@@ -73,8 +73,7 @@ class MutationRequestTokens extends MutationProposeMolecule {
 
     // Fill the molecule
     $this->molecule->initTokenRequest( $tokenSlug, $requestedAmount, $recipientBundle, $metas, $batchId );
-    $this->molecule->sign();
-    $this->molecule->check();
+    $this->molecule->signChecked();
 
     return $this;
   }

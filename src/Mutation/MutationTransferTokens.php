@@ -69,8 +69,7 @@ class MutationTransferTokens extends MutationProposeMolecule {
    */
   public function fillMolecule ( Wallet $toWallet, $amount ): MutationTransferTokens {
     $this->molecule->initValue( $toWallet, $amount );
-    $this->molecule->sign();
-    $this->molecule->check( $this->molecule->sourceWallet() );
+    $this->molecule->signChecked( $this->molecule->sourceWallet() );
 
     return $this;
   }
@@ -87,8 +86,7 @@ class MutationTransferTokens extends MutationProposeMolecule {
    */
   public function fillMoleculeMulti ( array $recipientWallets, array $amounts ): MutationTransferTokens {
     $this->molecule->initValues( $recipientWallets, $amounts );
-    $this->molecule->sign();
-    $this->molecule->check( $this->molecule->sourceWallet() );
+    $this->molecule->signChecked( $this->molecule->sourceWallet() );
 
     return $this;
   }

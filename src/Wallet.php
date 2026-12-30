@@ -55,6 +55,7 @@ use JsonException;
 use SodiumException;
 use WishKnish\KnishIO\Client\Exception\CryptoException;
 use WishKnish\KnishIO\Client\Exception\KcoreUnavailableException;
+use WishKnish\KnishIO\Client\Libraries\Amount;
 use WishKnish\KnishIO\Client\Libraries\Crypto;
 use WishKnish\KnishIO\Client\Libraries\Kcore;
 use WishKnish\KnishIO\Client\Libraries\MlDsa87;
@@ -682,6 +683,18 @@ class Wallet {
   }
 
   /**
+   * The hex number the key derivation reads a position as. A position that is not hex is hashed first
+   * (SHAKE256, matching Rust/Kotlin behavior).
+   *
+   * @param string $position
+   *
+   * @return string
+   */
+  public static function positionHex ( string $position ): string {
+    return ctype_xdigit( $position ) ? $position : bin2hex( Crypto\Shake256::hash( $position, 32 ) );
+  }
+
+  /**
    * Derives the OTS private key: 2048 hex (v1) or 8192 hex (v2)
    *
    * @param string $secret
@@ -702,8 +715,7 @@ class Wallet {
 
     // Normalize non-hex secret via SHAKE256 (matching Rust/Kotlin behavior)
     $secretHex = ctype_xdigit( $secret ) ? $secret : bin2hex( Crypto\Shake256::hash( $secret, 128 ) );
-    // Normalize non-hex position via SHAKE256
-    $positionHex = ctype_xdigit( $position ) ? $position : bin2hex( Crypto\Shake256::hash( $position, 32 ) );
+    $positionHex = static::positionHex( $position );
 
     // Converting secret to bigInt
     // Adding new position to the user secret to produce the indexed key
@@ -736,12 +748,12 @@ class Wallet {
   }
 
   /**
-   * @param int $amount
+   * @param int|float|string $amount a whole number, see {@see Amount::exact()}
    *
    * @return bool
    */
-  public function hasEnoughBalance ( int $amount ): bool {
-    return $this->balance >= $amount;
+  public function hasEnoughBalance ( int|float|string $amount ): bool {
+    return $this->balance >= Amount::exact( $amount );
   }
 
   // =============================================================================

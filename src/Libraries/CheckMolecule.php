@@ -115,6 +115,17 @@ class CheckMolecule {
   public function verify ( ?Wallet $fromWallet = null ): void {
     $this->molecularHash();
     $this->ots();
+    $this->contents( $fromWallet );
+  }
+
+  /**
+   * The checks that need no signature
+   *
+   * @param Wallet|null $fromWallet
+   *
+   * @throws JsonException
+   */
+  public function contents ( ?Wallet $fromWallet = null ): void {
     $this->continuId();
     $this->isotopeM();
     $this->isotopeR();
@@ -440,15 +451,32 @@ class CheckMolecule {
 
     $vAtoms = $this->molecule->getIsotopes( 'V' );
     if ( $vAtoms ) {
-      $sum = 0.0;
-      /** @var Atom $atom */
-      foreach ( array_merge( $vAtoms, $fAtoms ) as $atom ) {
-        $sum += $atom->getValue();
-      }
-      if ( $sum !== 0.0 ) {
+      $values = array_map( static fn( Atom $atom ) => $atom->getValue(), array_merge( $vAtoms, $fAtoms ) );
+      if ( self::signOfSum( $values ) !== 0 ) {
         throw new TransferUnbalancedException( 'Check::isotopeF() - V+F atom values do not balance to zero!' );
       }
     }
+  }
+
+  /**
+   * Sign of the sum of atom values: exact for whole numbers, however large the sum gets. With a
+   * fractional value among them they are added as floats, as JS does, and a whole number a float
+   * cannot hold is malformed.
+   *
+   * @param array<int|float> $values
+   *
+   * @return int -1, 0 or 1
+   */
+  private static function signOfSum ( array $values ): int {
+    if ( !array_filter( $values, is_float( ... ) ) ) {
+      return Amount::sum( $values )->cmp( 0 ) <=> 0;
+    }
+    foreach ( $values as $value ) {
+      if ( abs( $value ) > Amount::MAX_SAFE_FLOAT ) {
+        throw new TransferMalformedException( 'Value ' . $value . ' cannot be added to a fractional value exactly.' );
+      }
+    }
+    return array_sum( $values ) <=> 0;
   }
 
   /**
@@ -511,7 +539,7 @@ class CheckMolecule {
       }
 
       // Conservation (JS CheckMolecule.isotopeV): the two values must sum to zero.
-      if ( $firstAtom->getValue() + $endAtom->getValue() !== 0.0 ) {
+      if ( self::signOfSum( [ $firstAtom->getValue(), $endAtom->getValue() ] ) !== 0 ) {
         throw new TransferUnbalancedException();
       }
 
@@ -519,13 +547,11 @@ class CheckMolecule {
     }
 
     // Looping through each V-isotope atom
-    $sum = 0.0;
-    $value = 0.0;
+    $values = [];
 
     /** @var Atom $vAtom */
     foreach ( $atoms as $index => $vAtom ) {
 
-      // V values are numbers, as JS Number() reads them
       $value = $vAtom->getValue();
 
       // Making sure all V atoms of the same token
@@ -549,27 +575,26 @@ class CheckMolecule {
         }
       }
 
-      // Adding this Atom's value to the total sum
-      $sum += $value;
+      $values[] = $value;
     }
 
     // All atoms must sum to zero for a balanced transaction
-    if ( !$hasFusion && $sum !== 0.0 ) {
+    if ( !$hasFusion && self::signOfSum( $values ) !== 0 ) {
       throw new TransferUnbalancedException();
     }
 
     // If we're provided with a senderWallet argument, we can perform additional checks
     if ( $senderWallet ) {
 
-      $remainder = $senderWallet->balance + $firstAtom->getValue();
+      $remainder = self::signOfSum( [ $senderWallet->balance, $values[ 0 ] ] );
 
       // Is there enough balance to send?
       if ( $remainder < 0 ) {
         throw new TransferBalanceException();
       }
 
-      // Does the remainder match what should be there in the source wallet, if provided?
-      if ( !$hasFusion && $remainder !== $sum ) {
+      // The source atom debits the whole balance
+      if ( !$hasFusion && $remainder !== 0 ) {
         throw new TransferRemainderException();
       }
 

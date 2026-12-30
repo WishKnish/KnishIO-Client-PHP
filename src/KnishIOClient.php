@@ -54,14 +54,18 @@ use GuzzleHttp\Exception\GuzzleException;
 use GuzzleHttp\RequestOptions;
 use JsonException;
 use SodiumException;
+use Throwable;
 use WishKnish\KnishIO\Client\Exception\CodeException;
 use WishKnish\KnishIO\Client\Exception\CryptoException;
+use WishKnish\KnishIO\Client\Exception\InvalidRequestException;
+use WishKnish\KnishIO\Client\Exception\InvalidResponseException;
 use WishKnish\KnishIO\Client\Exception\StackableUnitAmountException;
 use WishKnish\KnishIO\Client\Exception\StackableUnitDecimalsException;
 use WishKnish\KnishIO\Client\Exception\TransferAmountException;
 use WishKnish\KnishIO\Client\Exception\TransferBundleException;
 use WishKnish\KnishIO\Client\Exception\TransferWalletException;
 use WishKnish\KnishIO\Client\Exception\UnauthenticatedException;
+use WishKnish\KnishIO\Client\Exception\UnknownOutcomeException;
 use WishKnish\KnishIO\Client\Exception\WalletBatchException;
 use WishKnish\KnishIO\Client\Exception\WalletShadowException;
 use WishKnish\KnishIO\Client\Exception\WalletSignatureException;
@@ -70,6 +74,7 @@ use WishKnish\KnishIO\Client\HttpClient\HttpClientInterface;
 use WishKnish\KnishIO\Client\Storage\MemorySecretStorageProvider;
 use WishKnish\KnishIO\Client\Storage\SecretStorageProvider;
 use WishKnish\KnishIO\Client\Storage\StorageOptions;
+use WishKnish\KnishIO\Client\Libraries\Amount;
 use WishKnish\KnishIO\Client\Libraries\Crypto;
 use WishKnish\KnishIO\Client\Mutation\MutationActiveSession;
 use WishKnish\KnishIO\Client\Mutation\MutationClaimShadowWallet;
@@ -81,6 +86,8 @@ use WishKnish\KnishIO\Client\Mutation\MutationCreateWallet;
 use WishKnish\KnishIO\Client\Mutation\MutationDepositBufferToken;
 use WishKnish\KnishIO\Client\Mutation\MutationLinkIdentifier;
 use WishKnish\KnishIO\Client\Mutation\MutationProposeMolecule;
+use WishKnish\KnishIO\Client\Mutation\MutationProposeMoleculeStructure;
+use WishKnish\KnishIO\Client\Mutation\MutationRecoverMolecule;
 use WishKnish\KnishIO\Client\Mutation\MutationRequestAuthorization;
 use WishKnish\KnishIO\Client\Mutation\MutationRequestAuthorizationGuest;
 use WishKnish\KnishIO\Client\Mutation\MutationRequestTokens;
@@ -96,9 +103,13 @@ use WishKnish\KnishIO\Client\Query\QueryContinuId;
 use WishKnish\KnishIO\Client\Query\QueryPolicy;
 use WishKnish\KnishIO\Client\Query\QueryMetaType;
 use WishKnish\KnishIO\Client\Query\QueryMetaTypeViaAtom;
+use WishKnish\KnishIO\Client\Query\QueryMoleculeStatus;
 use WishKnish\KnishIO\Client\Query\QueryToken;
 use WishKnish\KnishIO\Client\Query\QueryWalletBundle;
 use WishKnish\KnishIO\Client\Query\QueryWalletList;
+use WishKnish\KnishIO\Client\Recovery\ProposalOutcome;
+use WishKnish\KnishIO\Client\Recovery\RecoveryHandle;
+use WishKnish\KnishIO\Client\Recovery\SignedProposals;
 use WishKnish\KnishIO\Client\Response\Response;
 use WishKnish\KnishIO\Client\Response\ResponseMolecule;
 use WishKnish\KnishIO\Client\Response\ResponseRequestAuthorization;
@@ -136,9 +147,14 @@ class KnishIOClient {
   private ?SecretStorageProvider $secretStorage = null;
 
   /**
-   * @var Query|null
+   * @var MutationProposeMolecule|null The last mutation with a molecule this client built
    */
-  private ?Query $lastMoleculeQuery = null;
+  private ?MutationProposeMolecule $lastMoleculeQuery = null;
+
+  /**
+   * @var Molecule|null The last molecule this client built
+   */
+  private ?Molecule $lastBuiltMolecule = null;
 
   /**
    * @var string|null
@@ -514,40 +530,47 @@ class KnishIOClient {
     // The cleartext secret, or the one held by the secret storage provider
     $secret = $secret ?: $this->getSecret();
 
-    // Is source wallet passed & has a last success query? Update a source wallet with a remainder one
-    if (
-      $sourceWallet === null &&
-      $this->remainderWallet &&
-      $this->remainderWallet->token === 'USER' &&
-      $this->lastMoleculeQuery
-    ) {
+    // Get source wallet from the last accepted molecule, else by ContinuID query
+    $sourceWallet ??= $this->acceptedRemainderWallet() ?? $this->getSourceWallet();
 
-      /**
-       * @var ResponseMolecule $response
-       */
-      $response = $this->lastMoleculeQuery->response();
+    // A position that signed a molecule never signs another one, whatever became of the first
+    SignedProposals::claim( Crypto::generateBundleHash( $secret ), $sourceWallet->position );
 
-      if ( $response && $response->success() ) {
-        $sourceWallet = $this->remainderWallet;
-      }
-    }
-
-    // Get source wallet by ContinuID query
-    if ( $sourceWallet === null ) {
-      $sourceWallet = $this->getSourceWallet();
-    }
+    // The remainder below is not on the ledger until its own molecule is accepted
+    $this->lastMoleculeQuery = null;
 
     // Remainder wallet: never below the client's OTS version, so a client set to v2 moves the
     // identity's ContinuID head to v2
     $this->remainderWallet = $remainderWallet ?: Wallet::create( $secret, 'USER', $sourceWallet->batchId, $sourceWallet->characters, $this->getMlKemParameterSet(), max( $sourceWallet->otsVersion, $this->getOtsVersion() ) );
 
     $molecule = new Molecule( $secret, $sourceWallet, $this->remainderWallet, $this->cellSlug, version: (string) $this->getServerSdkVersion(), mlKemParameterSet: $this->getMlKemParameterSet(), minOtsVersion: $this->getOtsVersion() );
+    $molecule->signFor( $this->client );
     if ( $this->bundle ) {
       $molecule->bundle = $this->bundle;
     }
 
+    $this->lastBuiltMolecule = $molecule;
     return $molecule;
   }
+
+  /**
+   * The ContinuID head as this client's last molecule left it, or null when the ledger has to be
+   * asked: the molecule was not accepted, did not move the head, was built by the caller, belongs to
+   * another identity, or was not the last one sent.
+   *
+   * @return Wallet|null
+   */
+  private function acceptedRemainderWallet (): ?Wallet {
+    $query = $this->lastMoleculeQuery;
+    $response = $query?->response();
+    if ( !$response instanceof ResponseMolecule || !$response->success() || $this->client->lastProposal() !== $query ) {
+      return null;
+    }
+    $wallet = $this->remainderWallet;
+    $headPositions = array_column( $query->molecule()->getIsotopes( 'I' ), 'position' );
+    return $wallet?->token === 'USER' && $wallet->bundle === $this->bundle && in_array( $wallet->position, $headPositions, true ) ? $wallet : null;
+  }
+
   /**
    * @param string $class
    *
@@ -570,6 +593,7 @@ class KnishIOClient {
 
     // Init molecule
     $molecule = $molecule ?: $this->createMolecule();
+    SignedProposals::claim( Crypto::generateBundleHash( $molecule->secret() ), ( $molecule->atoms[ 0 ] ?? $molecule->sourceWallet() )?->position, $molecule->molecularHash );
 
     // Create base query
     $query = new $class ( $this->client, $molecule );
@@ -580,7 +604,7 @@ class KnishIOClient {
     }
 
     // Save the last molecule query
-    $this->lastMoleculeQuery = $query;
+    $this->lastMoleculeQuery = $molecule === $this->lastBuiltMolecule ? $query : null;
 
     return $query;
   }
@@ -610,14 +634,16 @@ class KnishIOClient {
 
   /**
    * @param string $tokenSlug
-   * @param int $amount
+   * @param int|float|string $amount
    * @param string $type
    *
    * @return Wallet
    * @throws GuzzleException
    * @throws JsonException
    */
-  public function querySourceWallet ( string $tokenSlug, int $amount, string $type = 'regular' ): Wallet {
+  public function querySourceWallet ( string $tokenSlug, int|float|string $amount, string $type = 'regular' ): Wallet {
+
+    $amount = Amount::credit( $amount );
 
     // Get a from wallet
     /** @var Wallet|null $fromWallet */
@@ -833,7 +859,7 @@ class KnishIOClient {
 
   /**
    * @param string $tokenSlug
-   * @param int $amount
+   * @param int|float|string $amount a whole number; pass a string or an int above 2^53 - 1
    * @param array $meta
    * @param string|null $batchId
    * @param array<string|array|TokenUnit> $units unit ids, [id, name, metas] triples or TokenUnits
@@ -843,8 +869,9 @@ class KnishIOClient {
    * @throws JsonException
    * @throws SodiumException
    */
-  public function createToken ( string $tokenSlug, int $amount, array $meta = [], ?string $batchId = null, array $units = [] ): Response {
+  public function createToken ( string $tokenSlug, int|float|string $amount, array $meta = [], ?string $batchId = null, array $units = [] ): Response {
 
+    $amount = Amount::exact( $amount );
     $fungibility = array_get( $meta, 'fungibility' );
 
     // For stackable token - create a batch ID
@@ -964,8 +991,7 @@ class KnishIOClient {
     $molecule = $this->createMolecule();
     $molecule->addPolicyAtom( $metaType, $metaId, [], $policy );
     $molecule->addContinuIdAtom();
-    $molecule->sign();
-    $molecule->check();
+    $molecule->signChecked();
 
     // Create & execute a mutation
     $query = $this->createMoleculeMutation( MutationProposeMolecule::class, $molecule );
@@ -1064,7 +1090,7 @@ class KnishIOClient {
 
   /**
    * @param string $tokenSlug
-   * @param int $amount
+   * @param int|float|string $amount a whole number; pass a string or an int above 2^53 - 1
    * @param string|null $recipientBundle
    * @param array $meta
    * @param string|null $batchId
@@ -1075,7 +1101,9 @@ class KnishIOClient {
    * @throws JsonException
    * @throws SodiumException
    */
-  public function requestTokens ( string $tokenSlug, int $amount, ?string $recipientBundle = null, array $meta = [], ?string $batchId = null, array $units = [] ): Response {
+  public function requestTokens ( string $tokenSlug, int|float|string $amount, ?string $recipientBundle = null, array $meta = [], ?string $batchId = null, array $units = [] ): Response {
+
+    $amount = Amount::exact( $amount );
 
     // No bundle? Use our own
     $recipientBundle = $recipientBundle ?? $this->getBundle();
@@ -1197,7 +1225,7 @@ class KnishIOClient {
   /**
    * @param string $bundleHash
    * @param string $tokenSlug
-   * @param int $amount
+   * @param int|float|string $amount a whole number; pass a string or an int above 2^53 - 1
    * @param string|null $batchId
    * @param array $units
    * @param Wallet|null $sourceWallet
@@ -1207,7 +1235,9 @@ class KnishIOClient {
    * @throws JsonException
    * @throws SodiumException
    */
-  public function transferToken ( string $bundleHash, string $tokenSlug, int $amount = 0, ?string $batchId = null, array $units = [], ?Wallet $sourceWallet = null ): Response {
+  public function transferToken ( string $bundleHash, string $tokenSlug, int|float|string $amount = 0, ?string $batchId = null, array $units = [], ?Wallet $sourceWallet = null ): Response {
+
+    $amount = Amount::credit( $amount );
 
     // Check bundle hash is secret has passed
     if ( !Crypto::isBundleHash( $bundleHash ) ) {
@@ -1265,7 +1295,7 @@ class KnishIOClient {
    * a remainder returns the rest to the sender. Conserves: -balance + Σamounts + (balance-Σ) = 0.
    *
    * @param string $tokenSlug
-   * @param array $recipients  each: ['bundleHash'=>string, 'units'=>string[], 'amount'=>int, 'batchId'=>?string]
+   * @param array $recipients  each: ['bundleHash'=>string, 'units'=>string[], 'amount'=>int|string, 'batchId'=>?string]
    *
    * @return Response
    * @throws GuzzleException|JsonException|SodiumException
@@ -1274,17 +1304,15 @@ class KnishIOClient {
 
     // Per-recipient amount: stackable -> unit count; fungible -> explicit amount (never both)
     $amounts = [];
-    $total = 0;
     foreach ( $recipients as $recipient ) {
       $units = $recipient[ 'units' ] ?? [];
-      $amount = $recipient[ 'amount' ] ?? 0;
+      $amount = Amount::credit( $recipient[ 'amount' ] ?? 0 );
       if ( count( $units ) > 0 && $amount > 0 ) {
         throw new StackableUnitAmountException();
       }
-      $amt = count( $units ) > 0 ? count( $units ) : $amount;
-      $amounts[] = $amt;
-      $total += $amt;
+      $amounts[] = count( $units ) > 0 ? count( $units ) : $amount;
     }
+    $total = Amount::total( $amounts );
 
     // Source = the client's on-ledger wallet for this token (queryBalance preserves tokenUnits)
     /** @var Wallet $fromWallet */
@@ -1333,7 +1361,7 @@ class KnishIOClient {
 
   /**
    * @param string $tokenSlug
-   * @param int $amount
+   * @param int|float|string $amount a whole number; pass a string or an int above 2^53 - 1
    * @param array $tradeRates
    * @param Wallet|null $sourceWallet
    *
@@ -1342,7 +1370,9 @@ class KnishIOClient {
    * @throws JsonException
    * @throws SodiumException
    */
-  public function depositBufferToken ( string $tokenSlug, int $amount, array $tradeRates, ?Wallet $sourceWallet = null ): Response {
+  public function depositBufferToken ( string $tokenSlug, int|float|string $amount, array $tradeRates, ?Wallet $sourceWallet = null ): Response {
+
+    $amount = Amount::credit( $amount );
 
     // Get a from wallet
     /** @var Wallet|null $fromWallet */
@@ -1365,7 +1395,7 @@ class KnishIOClient {
 
   /**
    * @param string $tokenSlug
-   * @param int $amount
+   * @param int|float|string $amount a whole number; pass a string or an int above 2^53 - 1
    * @param Wallet|null $sourceWallet
    *
    * @return Response
@@ -1373,7 +1403,9 @@ class KnishIOClient {
    * @throws JsonException
    * @throws SodiumException
    */
-  public function withdrawBufferToken ( string $tokenSlug, int $amount, ?Wallet $sourceWallet = null ): Response {
+  public function withdrawBufferToken ( string $tokenSlug, int|float|string $amount, ?Wallet $sourceWallet = null ): Response {
+
+    $amount = Amount::credit( $amount );
 
     // Get a from wallet
     /** @var Wallet|null $fromWallet */
@@ -1397,7 +1429,7 @@ class KnishIOClient {
 
   /**
    * @param string $tokenSlug
-   * @param int $amount
+   * @param int|float|string $amount a whole number; pass a string or an int above 2^53 - 1
    * @param array $units
    * @param Wallet|null $sourceWallet
    *
@@ -1406,7 +1438,9 @@ class KnishIOClient {
    * @throws JsonException
    * @throws SodiumException
    */
-  public function burnToken ( string $tokenSlug, int $amount, array $units = [], ?Wallet $sourceWallet = null ): Response {
+  public function burnToken ( string $tokenSlug, int|float|string $amount, array $units = [], ?Wallet $sourceWallet = null ): Response {
+
+    $amount = Amount::credit( $amount );
 
     // Get a from wallet
     /** @var Wallet|null $fromWallet */
@@ -1433,12 +1467,11 @@ class KnishIOClient {
     // Burn tokens
     $molecule = $this->createMolecule( null, $fromWallet, $remainderWallet );
     $molecule->burnToken( $amount );
-    $molecule->sign();
     // Pass the source wallet so CheckMolecule::isotopeV validates the 3-atom value
     // molecule via its senderWallet branch (balance/remainder). Without it, the no-sender
     // branch rejects the non-zero remainder of a balanced burn. (The old 2-atom burn slipped
     // through isotopeV's 2-atom early-return; the canonical burn is 3 atoms, like a transfer.)
-    $molecule->check( $fromWallet );
+    $molecule->signChecked( $fromWallet );
 
     // Create & execute a mutation
     $query = $this->createMoleculeMutation( MutationProposeMolecule::class, $molecule );
@@ -1452,7 +1485,7 @@ class KnishIOClient {
    * or `replenishable`.
    *
    * @param string $tokenSlug
-   * @param int $amount fungible amount; 0 (or the unit count) when units are given
+   * @param int|float|string $amount fungible amount, a whole number; 0 (or the unit count) when units are given
    * @param array $tokenUnits new units as [id, name, metas] triples (stackable/non-fungible)
    * @param Wallet|null $sourceWallet the wallet to credit (default: queryBalance for the token)
    *
@@ -1461,7 +1494,9 @@ class KnishIOClient {
    * @throws JsonException
    * @throws SodiumException
    */
-  public function replenishToken ( string $tokenSlug, int $amount, array $tokenUnits = [], ?Wallet $sourceWallet = null ): Response {
+  public function replenishToken ( string $tokenSlug, int|float|string $amount, array $tokenUnits = [], ?Wallet $sourceWallet = null ): Response {
+
+    $amount = Amount::exact( $amount );
 
     // Stackable and non-fungible tokens are replenished with units, never with a bare amount
     if ( !$tokenUnits ) {
@@ -1485,8 +1520,7 @@ class KnishIOClient {
 
     $molecule = $this->createMolecule();
     $molecule->replenishToken( $creditedWallet, $amount, $tokenUnits );
-    $molecule->sign();
-    $molecule->check();
+    $molecule->signChecked();
 
     // Create & execute a mutation
     $query = $this->createMoleculeMutation( MutationProposeMolecule::class, $molecule );
@@ -1546,8 +1580,7 @@ class KnishIOClient {
     // Create a molecule
     $molecule = $this->createMolecule( null, $fromWallet, $remainderWallet );
     $molecule->fuseToken( $recipientWallet, $newTokenUnit, $fusedTokenUnitIds );
-    $molecule->sign();
-    $molecule->check( $fromWallet );
+    $molecule->signChecked( $fromWallet );
 
     // Create & execute a mutation
     $query = $this->createMoleculeMutation( MutationProposeMolecule::class, $molecule );
@@ -1596,13 +1629,174 @@ class KnishIOClient {
   }
 
   /**
-   * @param string $cellSlug
+   * Finds out what happened to a molecule whose reply was lost: accepted, rejected, still pending, or
+   * unknown when the validator gives no answer. It never signs in, never signs and never submits; the
+   * validator only finishes a molecule it had already admitted. Whatever the answer, this client signs
+   * nothing else at the molecule's position; the next write goes on from the new head.
+   *
+   * The recovery receipt works without a session, but its secret is sent only over https, to a
+   * loopback host or inside an encrypted session. The current session, if any, is asked next.
+   *
+   * @param RecoveryHandle $handle from the exception's recoveryHandle()
+   *
+   * @return ProposalOutcome
+   */
+  public function resolveOutcome ( RecoveryHandle $handle ): ProposalOutcome {
+    $hash = $handle->molecularHash();
+    $receipt = [ 'molecularHash' => $hash, 'recoverySecret' => $handle->recoverySecret() ];
+    $isOwnValidator = $handle->uri() === $this->uri();
+
+    $lookups = [];
+    if ( $isOwnValidator && $this->client->canEncrypt() ) {
+      $lookups[] = fn() => $this->createQuery( MutationRecoverMolecule::class )->execute( $receipt );
+    }
+    if ( static::isPrivateChannel( $handle->uri() ) ) {
+      $lookups[] = fn() => $this->createQuery( MutationRecoverMolecule::class )->withoutSession( $handle->uri() )->execute( $receipt );
+    }
+    $reason = $lookups ? 'The validator gave no answer about this molecule.' : 'The recovery secret is sent only over https, to a loopback host or in an encrypted session.';
+    if ( $isOwnValidator && $this->client->getAuthToken() ) {
+      $lookups[] = fn() => $this->createQuery( QueryMoleculeStatus::class )->execute( [ 'hash' => $hash ] );
+    }
+
+    foreach ( $lookups as $lookup ) {
+      try {
+        $outcome = ProposalOutcome::fromReply( $hash, $lookup()->data() );
+      }
+      catch ( Exception ) {
+        // Unsupported, refused or lost: no answer, which says nothing about the molecule
+        continue;
+      }
+      if ( $outcome !== null ) {
+        SignedProposals::record( $handle, $outcome->status );
+        return $outcome;
+      }
+    }
+
+    SignedProposals::restore( $handle );
+    return new ProposalOutcome( $hash, ProposalOutcome::UNKNOWN, $reason );
+  }
+
+  /**
+   * Sends the molecule of $handle once more, byte for byte the same and with the same receipt, to the
+   * validator it was first sent to. The molecule is not signed again. This is the way on after a lost
+   * reply that cannot be resolved, after a refused request (HTTP 4xx), and for a molecule that was
+   * signed but could not be sent.
+   *
+   * Without a live session with that validator, the client first signs in for this one request, from a
+   * fresh AUTH wallet and with the identity's secret; when that fails, the molecule is not sent. That
+   * session is dropped afterwards, so sign in again before the next write. It is encrypted if this
+   * client is: after a restart, call switchEncryption( true ) first for a molecule that must not
+   * travel in the clear. If the validator refuses the session this client believes in (an exception
+   * with code 401), the client drops it: call this method again to have it sign in.
+   *
+   * @param RecoveryHandle $handle
+   *
+   * @return Response the ledger's verdict
+   * @throws UnknownOutcomeException when the outcome is still not known, or when a sign-in of this
+   *   identity is itself unresolved: see UnknownOutcomeException::molecularHash()
+   * @throws GuzzleException|JsonException|Exception
+   */
+  public function resubmit ( RecoveryHandle $handle ): Response {
+    SignedProposals::restore( $handle );
+
+    if ( !$handle->isSignIn() ) {
+      if ( $handle->bundle() !== null && $this->bundle !== null && $handle->bundle() !== $this->bundle ) {
+        throw new InvalidRequestException( 'The molecule belongs to another identity than the one of this client.' );
+      }
+      if ( !$this->hasLiveSession( $handle->uri() ) ) {
+        return $this->resubmitWithTemporarySession( $handle );
+      }
+    }
+
+    return MutationProposeMoleculeStructure::fromHandle( $this->client, $handle )->execute();
+  }
+
+  /**
+   * Whether this client has a session with the validator at $uri that has not expired
+   *
+   * @param string $uri
+   *
+   * @return bool
+   */
+  private function hasLiveSession ( string $uri ): bool {
+    $token = $this->client->getAuthToken();
+    $isExpired = isset( $this->authToken ) && $this->authToken->getToken() === $token && $this->authToken->isExpired();
+    return $token && !$isExpired && $uri === $this->uri();
+  }
+
+  /**
+   * Signs in to the validator of $handle from a fresh AUTH wallet, sends the molecule and drops the
+   * session. Never from the ContinuID head: its key signed the lost molecule.
+   *
+   * @param RecoveryHandle $handle
+   *
+   * @return Response
+   * @throws GuzzleException|JsonException|Exception
+   */
+  private function resubmitWithTemporarySession ( RecoveryHandle $handle ): Response {
+    $secret = $this->getSecret();
+    $signIn = SignedProposals::undecidedSignIn( $this->getBundle() );
+    if ( $signIn !== null ) {
+      throw UnknownOutcomeException::forHandle( $signIn, 'the reply to an earlier sign-in was lost, and it has to be resolved before another one' );
+    }
+
+    // A live session with another validator is kept for later; an expired one is not
+    $session = $this->client->session();
+    $authToken = $this->authToken ?? null;
+    $isKept = $this->hasLiveSession( $this->uri() );
+    $cellSlug = $this->cellSlug;
+    try {
+      $this->client->clearAuthData();
+      $this->client->setUri( $handle->uri() );
+      $this->setCellSlug( $handle->cellSlug() );
+
+      $wallet = new Wallet( $secret, 'AUTH', mlKemParameterSet: $this->getMlKemParameterSet(), otsVersion: $this->getOtsVersion() );
+      $response = $this->proposeProfileAuthorization( $secret, $wallet, $this->client->hasEncryption() );
+      if ( !$response->success() ) {
+        throw new InvalidResponseException( 'The molecule was not sent: the validator refused the sign-in (' . $response->reason() . ').' );
+      }
+      return MutationProposeMoleculeStructure::fromHandle( $this->client, $handle )->execute();
+    }
+    catch ( UnknownOutcomeException $e ) {
+      throw $e;
+    }
+    catch ( Throwable $e ) {
+      // Of the two molecules, the one the caller has to send again, not the sign-in
+      throw $handle->attachTo( $e );
+    }
+    finally {
+      $this->client->restoreSession( $session );
+      $this->authToken = $isKept ? $authToken : null;
+      if ( !$isKept ) {
+        $this->client->clearAuthData();
+      }
+      $this->setCellSlug( $cellSlug );
+    }
+  }
+
+  /**
+   * Whether nobody between this process and $uri can read a request sent in the clear
+   *
+   * @param string $uri
+   *
+   * @return bool
+   */
+  private static function isPrivateChannel ( string $uri ): bool {
+    $host = strtolower( trim( (string) parse_url( $uri, PHP_URL_HOST ), '[]' ) );
+    return strtolower( (string) parse_url( $uri, PHP_URL_SCHEME ) ) === 'https'
+      || $host === 'localhost'
+      || $host === '::1'
+      || ( str_starts_with( $host, '127.' ) && filter_var( $host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4 ) !== false );
+  }
+
+  /**
+   * @param string|null $cellSlug
    * @param bool $encrypt
    *
    * @return Response
    * @throws GuzzleException|Exception
    */
-  public function requestGuestAuthToken ( string $cellSlug, bool $encrypt ): Response {
+  public function requestGuestAuthToken ( ?string $cellSlug, bool $encrypt ): Response {
     $this->setCellSlug( $cellSlug );
 
     $query = $this->createQuery( MutationRequestAuthorizationGuest::class );
@@ -1627,14 +1821,19 @@ class KnishIOClient {
   /**
    * Returning identity: the auth is signed from the ContinuID pointer by the USER wallet registered
    * there, which validator 0.5.0+ records as proven (keeps permissioned/private cell access). The
-   * first login, or a pointer that doesn't match this secret, signs from a fresh AUTH wallet at a
-   * random position (unproven). A rejected pointer-signed auth falls back to that path ONCE, so a
-   * login sends at most two authorization molecules (testnet allows 3 auths/min/IP).
+   * first login signs from a fresh AUTH wallet at a random position (unproven). A pointer-signed auth
+   * the ledger rejected falls back to that path ONCE, so a login sends at most two authorization
+   * molecules (testnet allows 3 auths/min/IP). A failed pointer lookup, a pointer this secret does not
+   * derive, a refused request or an unknown outcome is an exception, never a reason to fall back.
+   * Whatever its outcome, a pointer-signed auth has spent the pointer's key: until the pointer moves,
+   * only the identical auth can be sent, with resubmit().
    *
    * @param string $secret
    * @param bool $encrypt
    *
    * @return Response
+   * @throws UnknownOutcomeException when the reply to the authorization was lost: resolve it first
+   * @throws WalletSignatureException when this secret does not derive the wallet at the pointer
    * @throws GuzzleException|JsonException|Exception
    */
   public function requestProfileAuthToken ( string $secret, bool $encrypt ): Response {
@@ -1659,8 +1858,8 @@ class KnishIOClient {
   }
 
   /**
-   * The USER wallet at this identity's ContinuID pointer, derived from the secret, or null when there
-   * is no USER pointer or the derived address differs from the one the validator reports.
+   * The USER wallet at this identity's ContinuID pointer, derived from the secret, or null when the
+   * validator states that there is no pointer.
    *
    * @param string $secret
    *
@@ -1671,17 +1870,12 @@ class KnishIOClient {
     // token:"USER" — without it the validator falls back to the newest wallet of ANY token when the
     // bundle has no ContinuID meta. The query is public: it needs no auth token.
     $pointer = $this->queryContinuId( $this->getBundle(), 'USER' )->payload();
-    if ( !$pointer instanceof Wallet || $pointer->token !== 'USER' || !$pointer->position ) {
+    if ( $pointer === null ) {
       return null;
     }
 
     // The pointer wallet's OTS version is the one its ledger address was derived at
-    $pointerOtsVersion = $pointer->address
-      ? Wallet::detectOtsVersion( $secret, 'USER', $pointer->position, $pointer->address, $this->getOtsVersion() )
-      : $this->getOtsVersion();
-    if ( $pointerOtsVersion === null ) {
-      return null;
-    }
+    $pointerOtsVersion = $this->bindOwnWalletOtsVersion( $pointer )->otsVersion;
 
     return new Wallet( $secret, 'USER', $pointer->position, mlKemParameterSet: $this->getMlKemParameterSet(), otsVersion: $pointerOtsVersion );
   }
@@ -1728,9 +1922,12 @@ class KnishIOClient {
 
     // Create & set an auth token object if the response is successful
     if ( $response->success() ) {
-      $authToken = AuthToken::create( $response->payload(), $wallet, $encrypt );
-      $this->setAuthToken( $authToken );
       $this->lastMoleculeQuery = null;
+      $payload = $response->payload();
+      if ( !is_array( $payload ) || !isset( $payload[ 'token' ], $payload[ 'expiresAt' ], $payload[ 'pubkey' ] ) ) {
+        throw new InvalidResponseException( 'The authorization was accepted, but its payload has no usable auth token.' );
+      }
+      $this->setAuthToken( AuthToken::create( $payload, $wallet, $encrypt ) );
     }
 
     return $response;
@@ -1738,17 +1935,22 @@ class KnishIOClient {
 
   /**
    * @param string|null $secret
-   * @param string|null $cellSlug
+   * @param string|false|null $cellSlug the cell to sign in to; omitted (false), the client's current
+   *   cell; null, no cell
    * @param bool $encrypt
    *
    * @return Response
    * @throws GuzzleException
    * @throws JsonException
    */
-  public function requestAuthToken ( ?string $secret, ?string $cellSlug = null, bool $encrypt = false ): Response {
+  public function requestAuthToken ( ?string $secret, string|false|null $cellSlug = false, bool $encrypt = false ): Response {
 
-    // Set a cell slug
-    $this->setCellSlug( $cellSlug );
+    // Another cell needs another session: should this login fail, the old one must not be used there
+    if ( $cellSlug !== false && $cellSlug !== $this->cellSlug ) {
+      $this->setCellSlug( $cellSlug );
+      $this->authToken = null;
+      $this->client->clearAuthData();
+    }
 
     // A session set up through setSecretStorage() logs in with the stored secret (JS requestAuthToken)
     if ( $secret === null && $this->secretStorage !== null && $this->bundle ) {
@@ -1756,7 +1958,7 @@ class KnishIOClient {
     }
 
     // Response for request guest/profile auth token
-    $response = $secret ? $this->requestProfileAuthToken( $secret, $encrypt ) : $this->requestGuestAuthToken( $cellSlug, $encrypt );
+    $response = $secret ? $this->requestProfileAuthToken( $secret, $encrypt ) : $this->requestGuestAuthToken( $this->cellSlug, $encrypt );
 
     // Switch encryption
     $this->switchEncryption( $encrypt );
@@ -1794,7 +1996,8 @@ class KnishIOClient {
    * @return AuthToken|null
    */
   public function getAuthToken (): ?AuthToken {
-    return $this->authToken;
+    // A session the validator refused was dropped by the HTTP client
+    return $this->client->getAuthToken() === null ? null : $this->authToken;
   }
 
   /**

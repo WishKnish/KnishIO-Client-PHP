@@ -69,8 +69,7 @@ class MutationCreateIdentifier extends MutationProposeMolecule {
    */
   public function fillMolecule ( $type, $contact, $code ): MutationCreateIdentifier {
     $this->molecule->initIdentifierCreation( $type, $contact, $code );
-    $this->molecule->sign();
-    $this->molecule->check();
+    $this->molecule->signChecked();
 
     return $this;
   }

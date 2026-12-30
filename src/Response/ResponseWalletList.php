@@ -51,6 +51,9 @@ namespace WishKnish\KnishIO\Client\Response;
 
 use JsonException;
 use SodiumException;
+use WishKnish\KnishIO\Client\Exception\InvalidResponseException;
+use WishKnish\KnishIO\Client\Exception\TransferAmountException;
+use WishKnish\KnishIO\Client\Libraries\Amount;
 use WishKnish\KnishIO\Client\TokenUnit;
 use WishKnish\KnishIO\Client\Wallet;
 
@@ -72,6 +75,7 @@ class ResponseWalletList extends Response {
    * @return Wallet
    * @throws SodiumException
    * @throws JsonException
+   * @throws InvalidResponseException when the balance is not a whole number in the signed 64-bit range
    */
   public static function toClientWallet ( array $data, ?string $secret = null ): Wallet {
 
@@ -113,7 +117,12 @@ class ResponseWalletList extends Response {
     }
 
     $wallet->type = $data[ 'type' ];
-    $wallet->balance = $data[ 'amount' ];
+    try {
+      $wallet->balance = Amount::exact( $data[ 'amount' ] );
+    }
+    catch ( TransferAmountException $e ) {
+      throw new InvalidResponseException( 'The wallet balance in the response cannot be used: ' . $e->getMessage(), 2, $e );
+    }
     $wallet->pubkey = $data[ 'pubkey' ];
     $wallet->createdAt = $data[ 'createdAt' ];
 

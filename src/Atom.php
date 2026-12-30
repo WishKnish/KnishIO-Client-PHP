@@ -54,7 +54,9 @@ use JsonException;
 use ReflectionException;
 use WishKnish\KnishIO\Client\Exception\CryptoException;
 use WishKnish\KnishIO\Client\Exception\MoleculeAtomsMissingException;
+use WishKnish\KnishIO\Client\Exception\TransferAmountException;
 use WishKnish\KnishIO\Client\Exception\TransferMalformedException;
+use WishKnish\KnishIO\Client\Libraries\Amount;
 use WishKnish\KnishIO\Client\Libraries\Crypto;
 use WishKnish\KnishIO\Client\Libraries\Strings;
 use WishKnish\KnishIO\Client\Traits\Json;
@@ -410,16 +412,30 @@ class Atom implements \JsonSerializable {
   }
 
   /**
-   * The value as a number, as JS Number() reads it (null is 0); a non-numeric value is malformed.
+   * The value as a number: an int for a whole number (null is 0), which must fit a signed 64-bit
+   * integer; a float for any other notation JS Number() reads, up to 2^53 - 1.
    *
-   * @return float
+   * @return int|float
+   * @throws TransferMalformedException
    */
-  public function getValue (): float {
+  public function getValue (): int|float {
     if ( $this->value === null ) {
-      return 0.0;
+      return 0;
+    }
+    try {
+      $whole = Amount::parseWhole( $this->value );
+    }
+    catch ( TransferAmountException $e ) {
+      throw new TransferMalformedException( 'Atom value "' . $this->value . '" does not fit a signed 64-bit integer.', previous: $e );
+    }
+    if ( $whole !== null ) {
+      return $whole;
     }
     if ( !is_numeric( $this->value ) ) {
       throw new TransferMalformedException( 'Atom value "' . $this->value . '" is not a number.' );
+    }
+    if ( abs( (float) $this->value ) > Amount::MAX_SAFE_FLOAT ) {
+      throw new TransferMalformedException( 'Atom value "' . $this->value . '" cannot be read exactly.' );
     }
     return (float) $this->value;
   }

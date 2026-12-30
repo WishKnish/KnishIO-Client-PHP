@@ -73,8 +73,7 @@ class MutationCreateRule extends MutationProposeMolecule {
    */
   public function fillMolecule(string $metaType, string $metaId, array $rule, array $policy = []): void {
     $this->molecule->createRule($metaType, $metaId, $rule, $policy);
-    $this->molecule->sign();
-    $this->molecule->check();
+    $this->molecule->signChecked();
   }
 
   /**

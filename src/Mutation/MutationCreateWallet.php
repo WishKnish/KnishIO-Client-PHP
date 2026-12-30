@@ -69,8 +69,7 @@ class MutationCreateWallet extends MutationProposeMolecule {
    */
   public function fillMolecule ( Wallet $newWallet ): void {
     $this->molecule->initWalletCreation( $newWallet );
-    $this->molecule->sign();
-    $this->molecule->check();
+    $this->molecule->signChecked();
   }
 
   /**

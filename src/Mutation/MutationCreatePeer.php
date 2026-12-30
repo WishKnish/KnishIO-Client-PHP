@@ -75,8 +75,7 @@ class MutationCreatePeer extends MutationProposeMolecule {
 
     // Fill the molecule
     $this->molecule->initPeerCreation( $slug, $host, $peerId, $name, $cellSlugs );
-    $this->molecule->sign();
-    $this->molecule->check();
+    $this->molecule->signChecked();
 
     return $this;
   }

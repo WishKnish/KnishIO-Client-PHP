@@ -70,8 +70,7 @@ class MutationCreateMeta extends MutationProposeMolecule {
    */
   public function fillMolecule ( string $metaType, string $metaId, array $metadata ): void {
     $this->molecule->initMeta( $metadata, $metaType, $metaId );
-    $this->molecule->sign();
-    $this->molecule->check();
+    $this->molecule->signChecked();
   }
 
   /**

@@ -51,8 +51,13 @@ namespace WishKnish\KnishIO\Client\Query;
 
 use GuzzleHttp\Exception\GuzzleException;
 use GuzzleHttp\Psr7\Request;
+use GuzzleHttp\RequestOptions;
 use JsonException;
 use Psr\Http\Message\ResponseInterface;
+use WishKnish\KnishIO\Client\Exception\BaseException;
+use WishKnish\KnishIO\Client\Exception\InvalidResponseException;
+use WishKnish\KnishIO\Client\Exception\UnauthenticatedException;
+use WishKnish\KnishIO\Client\HttpClient\Dispatch;
 use WishKnish\KnishIO\Client\HttpClient\HttpClientInterface;
 use WishKnish\KnishIO\Client\Response\Response;
 
@@ -102,6 +107,11 @@ abstract class Query {
   protected bool $isMutation = false;
 
   /**
+   * @var string|null URI of a request sent in the clear and without the session's token
+   */
+  private ?string $sessionlessUri = null;
+
+  /**
    * Query constructor.
    *
    * @param HttpClientInterface $client
@@ -142,11 +152,57 @@ abstract class Query {
     // Create a request
     return new Request( 'POST', $this->uri(), array_merge( $headers, [
       'Content-Type' => 'application/json',
-      'x-auth-token' => $this->client->getAuthToken(),
+      'x-auth-token' => $this->sessionlessUri === null ? $this->client->getAuthToken() : null,
     ] ), json_encode( [
       'query' => $this->compiledQuery( $fields ),
       'variables' => empty($this->variables) ? (object)[] : $this->variables,
-    ], JSON_THROW_ON_ERROR ) );
+    ] + $this->extensions(), JSON_THROW_ON_ERROR ) );
+  }
+
+  /**
+   * Request body members next to `query` and `variables`
+   *
+   * @return array
+   */
+  protected function extensions (): array {
+    return [];
+  }
+
+  /**
+   * Sends this request to $uri in the clear and without the session's token
+   *
+   * @param string $uri
+   *
+   * @return static
+   */
+  public function withoutSession ( string $uri ): static {
+    $this->sessionlessUri = $uri;
+    return $this;
+  }
+
+  /**
+   * Guzzle options of this request. No request follows a redirect: tokens, recovery secrets and
+   * signing positions stay with the host they are meant for. A mutation also reaches the wire at most
+   * once: it uses a new connection, because libcurl resends a request whose reused connection dies
+   * before the reply. That connection is closed afterwards, not left in the pool: after a restart of
+   * the validator, Guzzle gives up on a query that meets a few dead ones.
+   *
+   * @param Dispatch $dispatch
+   *
+   * @return array
+   */
+  protected function requestOptions ( Dispatch $dispatch ): array {
+    $options = [ RequestOptions::ALLOW_REDIRECTS => false ];
+    if ( $this->sessionlessUri !== null ) {
+      $options[ 'encrypt' ] = false;
+    }
+    if ( $this->isMutation ) {
+      $options[ Dispatch::OPTION ] = $dispatch;
+      if ( defined( 'CURLOPT_FRESH_CONNECT' ) ) {
+        $options[ 'curl' ] = [ CURLOPT_FRESH_CONNECT => true, CURLOPT_FORBID_REUSE => true ];
+      }
+    }
+    return $options;
   }
 
   /**
@@ -160,10 +216,11 @@ abstract class Query {
   public function execute ( ?array $variables = null, ?array $fields = null ): Response {
 
     // Set a request
+    $this->response = null;
     $this->request = $this->createRequest( $variables, $fields );
 
     // Make a request
-    $response = $this->client->send( $this->request );
+    $response = $this->client->send( $this->request, $this->requestOptions( new Dispatch() ) );
 
     // Create & save a response
     $this->response = $this->createResponseRaw( $response );
@@ -228,18 +285,45 @@ abstract class Query {
    * @param ResponseInterface $response
    *
    * @return Response
-   * @throws JsonException
+   * @throws JsonException|InvalidResponseException|UnauthenticatedException
    */
   public function createResponseRaw ( ResponseInterface $response ): Response {
-    return $this->createResponse( $response->getBody()
-      ->getContents() );
+    $body = $response->getBody()
+      ->getContents();
+    $status = $response->getStatusCode();
+
+    // Whatever the body of a failed request looks like, it is not an answer
+    if ( $status < 200 || $status > 299 ) {
+      throw static::httpError( $status, $body );
+    }
+
+    return $this->createResponse( $body );
+  }
+
+  /**
+   * The exception for a reply with a failure status, with the errors the server states. Its code is
+   * the HTTP status.
+   *
+   * @param int $status
+   * @param string $body
+   *
+   * @return BaseException
+   */
+  protected static function httpError ( int $status, string $body ): BaseException {
+    $reply = json_decode( $body, true );
+    $message = array_get( is_array( $reply ) ? $reply : null, 'message' );
+    if ( array_has( is_array( $reply ) ? $reply : null, 'exception' ) && is_string( $message ) && stripos( $message, 'Unauthenticated' ) !== false ) {
+      return new UnauthenticatedException( $message, $status );
+    }
+    $detail = $reply[ 'errors' ] ?? $message;
+    return new InvalidResponseException( 'The server answered with HTTP status ' . $status . ( $detail === null ? '.' : ': ' . json_encode( $detail ) ), $status );
   }
 
   /**
    * @return string|null
    */
   public function uri (): ?string {
-    return $this->client()
+    return $this->sessionlessUri ?? $this->client()
       ->getUri();
   }
 
